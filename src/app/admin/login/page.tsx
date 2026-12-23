@@ -1,19 +1,22 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from "@/components/ui/card";
+  Field,
+  NO_CONNECTION,
+  Notice,
+  PrimaryButton,
+  PrimaryLink,
+  SecondaryButton,
+  SecondaryLink,
+  clearAllDrafts,
+  tryAction,
+} from "@/components/dashboard/merchant-ui";
+import { Input } from "@/components/ui/input";
+import "../(dashboard)/merchant-ui.css";
 
 export default function LoginPage({
   searchParams,
@@ -25,14 +28,18 @@ export default function LoginPage({
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [missing, setMissing] = useState<{ email?: string; password?: string }>({});
+  const formRef = useRef<HTMLFormElement>(null);
+  const verifyHeadingRef = useRef<HTMLHeadingElement>(null);
   // The OAuth callback redirects back here with ?error=… when the sign-in
   // can't be completed. Read it once on first render so the failure is
   // visible instead of silently showing an empty form again.
   const [error, setError] = useState<string | null>(() => {
     if (!errorParam) return null;
     return errorParam === "auth_callback_failed"
-      ? "We couldn't finish signing you in. Please try again."
-      : "Sign-in was cancelled or failed. Please try again.";
+      ? "We could not sign you in. Please try again."
+      : "You are not signed in yet. Please try again.";
   });
   const [loading, setLoading] = useState(false);
 
@@ -44,16 +51,28 @@ export default function LoginPage({
     "idle",
   );
 
+  // Goes to the first empty field.
+  useEffect(() => {
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [missing]);
+
+  useEffect(() => {
+    if (needsVerify) verifyHeadingRef.current?.focus();
+  }, [needsVerify]);
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
+    if (loading) return;
     setError(null);
+    const empty: typeof missing = {};
+    if (!email) empty.email = "Please type your email.";
+    if (!password) empty.password = "Please type your password.";
+    setMissing(empty);
+    if (empty.email || empty.password) return;
     setLoading(true);
 
     const supabase = createClient();
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    const { error } = await tryAction(() => supabase.auth.signInWithPassword({ email, password }));
 
     if (error) {
       if (isEmailNotConfirmedError(error)) {
@@ -69,13 +88,14 @@ export default function LoginPage({
       // both possibilities rather than leaving the user stuck.
       setError(
         isInvalidCredentialsError(error)
-          ? "Wrong email or password. If you just registered, your email may not be confirmed yet — enter your 6-digit code below."
-          : error.message,
+          ? "Wrong email or password. If you just opened your account, tap “Type my 6 numbers” below."
+          : explain(error),
       );
       setLoading(false);
       return;
     }
 
+    clearAllDrafts();
     router.push("/admin");
     router.refresh();
   }
@@ -93,9 +113,11 @@ export default function LoginPage({
     // On success the browser is redirected to the provider, so we only
     // reach here when starting the flow failed.
     if (error) {
-      setError(error.message);
+      setError(explain(error));
       setLoading(false);
+      return;
     }
+    clearAllDrafts();
   }
 
   async function handleResend() {
@@ -104,13 +126,10 @@ export default function LoginPage({
     setResendState("sending");
 
     const supabase = createClient();
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email: pendingEmail,
-    });
+    const { error } = await tryAction(() => supabase.auth.resend({ type: "signup", email: pendingEmail }));
 
     if (error) {
-      setError(error.message);
+      setError(explain(error));
       setResendState("idle");
       return;
     }
@@ -121,171 +140,139 @@ export default function LoginPage({
   if (needsVerify) {
     const verifyHref = `/admin/verify?email=${encodeURIComponent(pendingEmail)}`;
     return (
-      <div className="min-h-screen flex items-center justify-center bg-zinc-950 px-4">
-        <Card className="w-full max-w-md bg-zinc-900 border-zinc-800">
-          <CardHeader className="text-center">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-red-600">
-              <span className="text-xl font-bold text-white">T</span>
-            </div>
-            <CardTitle className="text-2xl text-white">
-              Confirm your email
-            </CardTitle>
-            <CardDescription className="text-zinc-400">
-              Your account{" "}
-              <strong className="text-white">{pendingEmail}</strong> exists but
-              isn&apos;t verified yet. Enter the 6-digit code we emailed you to
-              finish signing in.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {error && (
-              <p className="text-sm text-red-400 bg-red-400/10 px-3 py-2 rounded-md">
-                {error}
-              </p>
+      <div data-ui="merchant" className="flex min-h-screen justify-center bg-zinc-950 px-4 py-8 sm:items-center">
+        <main className="w-full max-w-md space-y-6">
+          <div className="space-y-2">
+            <h1
+              ref={verifyHeadingRef}
+              tabIndex={-1}
+              className="text-3xl leading-tight font-bold text-white outline-none"
+            >
+              One more step
+            </h1>
+            <p className="text-base break-words text-zinc-300">
+              We sent 6 numbers to <strong className="text-white">{pendingEmail}</strong>. Type them to
+              finish opening your account.
+            </p>
+          </div>
+          {error && <Notice tone="error">{error}</Notice>}
+          <div role="status">
+            {resendState === "sent" && (
+              <Notice tone="success" title="We sent a new code.">
+                <p>Look in your email. Not there? Look in your Spam folder.</p>
+              </Notice>
             )}
-            <Button
-              onClick={() => router.push(verifyHref)}
-              className="w-full bg-red-600 hover:bg-red-700 text-white"
-            >
-              Enter confirmation code
-            </Button>
-            <Button
-              variant="outline"
-              onClick={handleResend}
-              disabled={resendState === "sending"}
-              className="w-full bg-transparent border-zinc-700 text-zinc-200 hover:bg-zinc-800 hover:text-white"
-            >
-              {resendState === "sending"
-                ? "Sending…"
-                : resendState === "sent"
-                ? "Code resent — check your email"
-                : "Resend code"}
-            </Button>
-            <Button
-              variant="ghost"
+          </div>
+          <div className="space-y-3">
+            <PrimaryLink href={verifyHref}>Type my 6 numbers</PrimaryLink>
+            <SecondaryButton onClick={handleResend} pending={resendState === "sending"} pendingLabel="Sending…">
+              Send a new code
+            </SecondaryButton>
+            <SecondaryButton
               onClick={() => {
                 setNeedsVerify(false);
                 setResendState("idle");
                 setError(null);
               }}
-              className="w-full text-zinc-400 hover:text-white hover:bg-zinc-800"
             >
               Use a different email
-            </Button>
-          </CardContent>
-        </Card>
+            </SecondaryButton>
+          </div>
+        </main>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-zinc-950 px-4">
-      <Card className="w-full max-w-md bg-zinc-900 border-zinc-800">
-        <CardHeader className="text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-red-600">
-            <span className="text-xl font-bold text-white">T</span>
-          </div>
-          <CardTitle className="text-2xl text-white">Welcome back</CardTitle>
-          <CardDescription className="text-zinc-400">
-            Sign in to the TravelTomo dashboard
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="email" className="text-zinc-300">Email</Label>
+    <div data-ui="merchant" className="flex min-h-screen justify-center bg-zinc-950 px-4 py-8 sm:items-center">
+      <main className="w-full max-w-md space-y-6">
+        <div className="space-y-2">
+          <h1 className="text-3xl leading-tight font-bold text-white">Sign in</h1>
+          <p className="text-base text-zinc-300">Welcome back to TravelTomo.</p>
+        </div>
+
+        <form ref={formRef} noValidate onSubmit={handleLogin} className="space-y-5">
+          <Field label="Email" error={missing.email}>
+            {(props) => (
               <Input
-                id="email"
+                {...props}
                 type="email"
-                placeholder="you@business.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                required
-                className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500"
+                autoComplete="email"
+                className="bg-zinc-800 text-white"
               />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password" className="text-zinc-300">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="********"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500"
-              />
-            </div>
-            <div className="flex justify-end -mt-1">
-              <Link
-                href="/admin/forgot-password"
-                className="text-sm text-red-400 hover:text-red-300"
-              >
-                Forgot password?
-              </Link>
-            </div>
-            {error && (
-              <p className="text-sm text-red-400 bg-red-400/10 px-3 py-2 rounded-md">
-                {error}
-              </p>
             )}
-            <Button type="submit" disabled={loading} className="w-full bg-red-600 hover:bg-red-700 text-white">
-              {loading ? "Signing in..." : "Sign in"}
-            </Button>
-          </form>
+          </Field>
+          <div className="space-y-1">
+            <Field label="Password" error={missing.password}>
+              {(props) => (
+                <div className="flex gap-2">
+                  <Input
+                    {...props}
+                    type={showPassword ? "text" : "password"}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="flex-1 bg-zinc-800 text-white"
+                  />
+                  <SecondaryButton
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    className="min-h-12 w-auto shrink-0 px-4 py-2"
+                  >
+                    {showPassword ? "Hide" : "Show"}
+                  </SecondaryButton>
+                </div>
+              )}
+            </Field>
+            <Link
+              href="/admin/forgot-password"
+              className="inline-flex min-h-12 items-center text-base text-zinc-200 underline underline-offset-4 hover:text-white"
+            >
+              Forgot your password?
+            </Link>
+          </div>
+          {error && <Notice tone="error">{error}</Notice>}
+          <PrimaryButton type="submit" pending={loading}>
+            Sign in
+          </PrimaryButton>
+        </form>
 
-          <div className="my-4 flex items-center gap-3">
-            <div className="h-px flex-1 bg-zinc-800" />
-            <span className="text-xs text-zinc-500">Or continue with</span>
-            <div className="h-px flex-1 bg-zinc-800" />
-          </div>
-          <div className="space-y-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={loading}
-              onClick={() => handleOAuth("google")}
-              className="w-full bg-transparent border-zinc-700 text-zinc-100 hover:bg-zinc-800 hover:text-white gap-2"
-            >
-              <GoogleIcon />
-              Continue with Google
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={loading}
-              onClick={() => handleOAuth("apple")}
-              className="w-full bg-transparent border-zinc-700 text-zinc-100 hover:bg-zinc-800 hover:text-white gap-2"
-            >
-              <AppleIcon />
-              Continue with Apple
-            </Button>
-          </div>
-          {/* Persistent escape hatch: Supabase reports unconfirmed
-              accounts as `invalid_credentials` now, so this link is the
-              only reliable way for a merchant who registered but never
-              opened the email to complete verification. */}
-          <p className="mt-4 text-center text-sm text-zinc-400">
-            Haven&apos;t confirmed your email?{" "}
+        <div className="space-y-3">
+          <SecondaryButton disabled={loading} onClick={() => handleOAuth("google")}>
+            <GoogleIcon />
+            Continue with Google
+          </SecondaryButton>
+          <SecondaryButton disabled={loading} onClick={() => handleOAuth("apple")}>
+            <AppleIcon />
+            Continue with Apple
+          </SecondaryButton>
+        </div>
+
+        <div className="space-y-3 border-t border-zinc-700 pt-6">
+          <SecondaryLink href="/admin/register">New here? Open a shop account</SecondaryLink>
+          {/* Always shown: Supabase reports unconfirmed accounts as
+              `invalid_credentials` now, so this link is the only reliable way
+              for an owner who registered but never opened the email to finish. */}
+          <p className="text-center text-base text-zinc-300">
+            Did we send you 6 numbers?{" "}
             <Link
               href={
                 email
                   ? `/admin/verify?email=${encodeURIComponent(email)}`
                   : "/admin/verify"
               }
-              className="text-red-400 hover:text-red-300 font-medium"
+              className="inline-flex min-h-12 items-center text-white underline underline-offset-4"
             >
-              Enter your code
+              Type my 6 numbers
             </Link>
           </p>
-          <p className="mt-2 text-center text-sm text-zinc-400">
-            New merchant?{" "}
-            <Link href="/admin/register" className="text-red-400 hover:text-red-300 font-medium">
-              Register here
-            </Link>
-          </p>
-        </CardContent>
-      </Card>
+        </div>
+      </main>
     </div>
   );
 }
@@ -307,6 +294,18 @@ function AppleIcon() {
       <path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C73.3 141.2 24 184.5 24 273.5c0 26.3 4.8 53.5 14.4 81.5 12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-92.2zM262.6 89.5c25.5-30.3 23.2-57.9 22.5-67.8-22.6 1.3-48.7 15.4-63.6 32.8-16.4 18.8-26 41.9-23.9 67.3 24.4 1.9 46.7-10.5 65-32.3z" />
     </svg>
   );
+}
+
+/** Puts a sign-in error in plain words. */
+function explain(error: string | { name?: string; code?: string; message: string }): string {
+  if (typeof error === "string") return error;
+  if (error.name === "AuthRetryableFetchError") return NO_CONNECTION;
+  if (error.code === "over_request_rate_limit" || error.code === "over_email_send_rate_limit") {
+    return "Too many tries. Please wait a few minutes, then try again.";
+  }
+  if (error.code === "user_banned") return "This account is not active. Please ask us for help.";
+  console.error("sign-in failed", error.message);
+  return "Something went wrong. Please try again.";
 }
 
 // Supabase reports unconfirmed email differently depending on version:

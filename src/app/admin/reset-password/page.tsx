@@ -1,54 +1,59 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from "@/components/ui/card";
+  DoneScreen,
+  Field,
+  NO_CONNECTION,
+  Notice,
+  PrimaryButton,
+  PrimaryLink,
+  SecondaryButton,
+  SecondaryLink,
+  tryAction,
+} from "@/components/dashboard/merchant-ui";
+import { Input } from "@/components/ui/input";
+import "../(dashboard)/merchant-ui.css";
+
+type Problems = { password?: string; confirm?: string; form?: string; linkExpired?: boolean };
 
 export default function ResetPasswordPage() {
   const router = useRouter();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [problems, setProblems] = useState<Problems>({});
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [problems]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    if (loading) return;
+    setProblems({});
 
     if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+      setProblems({ password: "Please use at least 6 letters or numbers." });
       return;
     }
     if (password !== confirm) {
-      setError("Passwords do not match.");
+      setProblems({ confirm: "The two passwords are not the same. Please type it again." });
       return;
     }
 
     setLoading(true);
     const supabase = createClient();
-    const { error } = await supabase.auth.updateUser({ password });
+    const { error } = await tryAction(() => supabase.auth.updateUser({ password }));
     setLoading(false);
 
     if (error) {
-      // Most common cause: the recovery link expired or the page was opened
-      // without going through the email link (no recovery session).
-      setError(
-        error.message.toLowerCase().includes("session")
-          ? "Your reset link has expired or is invalid. Request a new one."
-          : error.message,
-      );
+      setProblems(explain(error));
       return;
     }
 
@@ -59,68 +64,85 @@ export default function ResetPasswordPage() {
     }, 1200);
   }
 
+  const passwordInput = {
+    type: showPassword ? "text" : "password",
+    autoComplete: "new-password",
+    autoCapitalize: "none",
+    autoCorrect: "off",
+    spellCheck: false,
+  } as const;
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-zinc-950 px-4">
-      <Card className="w-full max-w-md bg-zinc-900 border-zinc-800">
-        <CardHeader className="text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-red-600">
-            <span className="text-xl font-bold text-white">T</span>
-          </div>
-          <CardTitle className="text-2xl text-white">Set a new password</CardTitle>
-          <CardDescription className="text-zinc-400">
-            {done
-              ? "Password updated. Signing you in..."
-              : "Choose a new password for your account."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {!done && (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="password" className="text-zinc-300">New password</Label>
-                <Input
-                  id="password"
-                  type="password"
-                  placeholder="********"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="confirm" className="text-zinc-300">Confirm password</Label>
-                <Input
-                  id="confirm"
-                  type="password"
-                  placeholder="********"
-                  value={confirm}
-                  onChange={(e) => setConfirm(e.target.value)}
-                  required
-                  className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500"
-                />
-              </div>
-              {error && (
-                <p className="text-sm text-red-400 bg-red-400/10 px-3 py-2 rounded-md">
-                  {error}
-                </p>
+    <div data-ui="merchant" className="flex min-h-screen justify-center bg-zinc-950 px-4 py-8 sm:items-center">
+      <main className="w-full max-w-md space-y-6">
+        {done ? (
+          <DoneScreen title="Your new password is saved." message={<p>Opening your page. Please wait…</p>}>
+            <PrimaryLink href="/admin">Go to Home</PrimaryLink>
+          </DoneScreen>
+        ) : (
+          <>
+            <h1 className="text-3xl leading-tight font-bold text-white">Make a new password</h1>
+            <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-5">
+              <Field label="New password" help="At least 6 letters or numbers" error={problems.password}>
+                {(props) => (
+                  <div className="flex gap-2">
+                    <Input
+                      {...props}
+                      {...passwordInput}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="flex-1 bg-zinc-800 text-white"
+                    />
+                    <SecondaryButton
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? "Hide passwords" : "Show passwords"}
+                      className="min-h-12 w-auto shrink-0 px-4 py-2"
+                    >
+                      {showPassword ? "Hide" : "Show"}
+                    </SecondaryButton>
+                  </div>
+                )}
+              </Field>
+              <Field label="Type the new password again" error={problems.confirm}>
+                {(props) => (
+                  <Input
+                    {...props}
+                    {...passwordInput}
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    className="bg-zinc-800 text-white"
+                  />
+                )}
+              </Field>
+              {problems.form && <Notice tone="error">{problems.form}</Notice>}
+              {problems.linkExpired && (
+                <Notice tone="error" title="This link is too old or was already used.">
+                  <SecondaryLink href="/admin/forgot-password" className="mt-3">
+                    Send me a new link
+                  </SecondaryLink>
+                </Notice>
               )}
-              <Button
-                type="submit"
-                disabled={loading}
-                className="w-full bg-red-600 hover:bg-red-700 text-white"
-              >
-                {loading ? "Updating..." : "Update password"}
-              </Button>
+              <PrimaryButton type="submit" pending={loading} pendingLabel="Saving…">
+                Save my new password
+              </PrimaryButton>
             </form>
-          )}
-          <p className="mt-4 text-center text-sm text-zinc-400">
-            <Link href="/admin/login" className="text-red-400 hover:text-red-300 font-medium">
-              Back to sign in
-            </Link>
-          </p>
-        </CardContent>
-      </Card>
+            <SecondaryLink href="/admin/login">Go to sign in</SecondaryLink>
+          </>
+        )}
+      </main>
     </div>
   );
+}
+
+function explain(error: string | { name?: string; code?: string; message: string }): Problems {
+  if (typeof error === "string") return { form: error };
+  if (error.name === "AuthRetryableFetchError") return { form: NO_CONNECTION };
+  // The recovery link expired, or the page was opened without the email link.
+  if (error.message.toLowerCase().includes("session")) return { linkExpired: true };
+  if (error.code === "same_password") return { password: "This is your old password. Please type a new one." };
+  if (error.code === "weak_password") {
+    return { password: "This password is too easy to guess. Please try a longer one." };
+  }
+  console.error("password change failed", error.message);
+  return { form: "Something went wrong. Please try again." };
 }

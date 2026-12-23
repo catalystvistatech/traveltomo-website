@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { createClient } from "@/lib/supabase/server";
 import { resolveMerchantScope } from "@/lib/actions/scope";
 import { stampQrUrl } from "@/lib/stamps";
+import { SecondaryLink } from "@/components/dashboard/merchant-ui";
 import { PrintButton } from "./print-button";
 
 // Printable A4/Letter poster for a stamp card's QR.
@@ -28,19 +29,25 @@ export default async function StampPosterPage({ params }: { params: Promise<{ id
 
   return (
     <div className="mx-auto max-w-xl space-y-4">
-      {/* Print only the poster, not the dashboard chrome around it. */}
+      {/* Print only the poster, not the dashboard chrome around it. White and
+          light: the dark theme would fill the page margins with ink. */}
       <style>{`@media print {
+        html, body { background: white !important; color-scheme: light !important; }
         body * { visibility: hidden !important; }
         .stamp-poster, .stamp-poster * { visibility: visible !important; }
         .stamp-poster { position: absolute; inset: 0; margin: auto; }
       }`}</style>
-      <div className="flex justify-end print:hidden">
+      <div className="space-y-3 print:hidden">
         <PrintButton />
+        <p className="text-base text-zinc-300">
+          No printer? Tap Print, choose Save as PDF, and send it to a print shop.
+        </p>
+        <SecondaryLink href="/admin/stamp-cards">Back to my stamp cards</SecondaryLink>
       </div>
-      <div className="stamp-poster space-y-6 rounded-2xl bg-white p-10 text-center text-zinc-900 print:rounded-none print:p-0">
+      <div className="stamp-poster space-y-6 rounded-2xl bg-white p-5 text-center text-zinc-900 sm:p-10 print:rounded-none print:p-0">
         <p className="text-sm font-semibold uppercase tracking-widest text-red-600">TravelTomo Stamp Card</p>
-        <h1 className="text-4xl font-extrabold">{businessName}</h1>
-        <p className="text-2xl">
+        <h1 className="text-4xl font-extrabold break-words">{businessName}</h1>
+        <p className="text-2xl break-words">
           {card.stamp_method === "staff_pin" ? "Scan when you order. Our staff will stamp it." : "Scan on every visit."}
           <br />
           <span className="font-bold">
@@ -51,7 +58,7 @@ export default async function StampPosterPage({ params }: { params: Promise<{ id
           <p className="text-lg font-semibold text-green-700">First visit? Get a bonus stamp to start!</p>
         )}
         <div
-          className="mx-auto w-72 [&_svg]:h-auto [&_svg]:w-full"
+          className="mx-auto w-full max-w-72 [&_svg]:h-auto [&_svg]:w-full"
           // QR markup generated server-side by the qrcode library from our own URL.
           dangerouslySetInnerHTML={{ __html: svg }}
         />

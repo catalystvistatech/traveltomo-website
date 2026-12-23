@@ -85,7 +85,7 @@ export default function RootLayout({
         <TooltipProvider>
           {children}
         </TooltipProvider>
-        <Toaster richColors position="top-right" />
+        <Toaster richColors closeButton duration={8000} position="top-right" />
       </body>
     </html>
   );

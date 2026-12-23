@@ -208,10 +208,10 @@ export default function ClaimsPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white">Claim History</h1>
+          <h1 className="text-2xl font-bold text-white"><span className="for-staff">Claim History</span><span className="for-shop">Past visits</span></h1>
           <p className="text-zinc-400 mt-1">
-            Every challenge a traveler has finished at your business &mdash;
-            pending, claimed, or rejected.
+            Every visit travelers have made for your quests: waiting, approved
+            or not approved.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -227,7 +227,7 @@ export default function ClaimsPage() {
           <Button
             onClick={exportCsv}
             disabled={filteredRows.length === 0}
-            className="bg-red-600 hover:bg-red-700"
+            className="bg-red-600 text-white hover:bg-red-700"
           >
             <Download className="mr-2 h-4 w-4" />
             Export CSV

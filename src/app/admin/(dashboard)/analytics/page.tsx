@@ -126,7 +126,7 @@ export default async function AnalyticsPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white">Analytics</h1>
+          <h1 className="text-2xl font-bold text-white"><span className="for-staff">Analytics</span><span className="for-shop">Reports</span></h1>
           <p className="text-zinc-400 mt-1">
             Last {WINDOW_DAYS} days of activity on your quests.
           </p>

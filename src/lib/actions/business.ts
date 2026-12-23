@@ -93,11 +93,14 @@ export async function getBusinesses() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return [];
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("businesses")
     .select("*")
     .eq("merchant_id", user.id)
     .order("created_at", { ascending: true });
+  // An empty list means "no shop yet" and offers to add one, so a failed load
+  // must not look the same.
+  if (error) throw new Error(`getBusinesses: ${error.message}`);
   return data ?? [];
 }
 
@@ -287,7 +290,7 @@ export async function deleteBusiness(businessId: string) {
 
 /** Convenience wrapper — returns the first business for the current merchant. */
 export async function getBusiness() {
-  const all = await getBusinesses();
+  const all = await getBusinesses().catch(() => []);
   return all[0] ?? null;
 }
 

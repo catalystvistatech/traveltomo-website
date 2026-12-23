@@ -155,10 +155,10 @@ export default function PromotePage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white">Promote my Business</h1>
+        <h1 className="text-2xl font-bold text-white"><span className="for-staff">Promote my Business</span><span className="for-shop">Promotions</span></h1>
         <p className="text-zinc-400 mt-1">
-          Merchants only appear in the traveler app if they&rsquo;re on an
-          active promotion tier and currently open.
+          You do not have to pay. Travelers can see an approved shop with a
+          quest that is on, even without a promotion.
         </p>
         {currency !== "PHP" && (
           <p className="text-xs text-zinc-500 mt-1">
