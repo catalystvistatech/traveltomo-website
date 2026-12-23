@@ -9,6 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { lookupCode, redeemCode, type CodePreview } from "@/lib/actions/redeemCode";
 
+/** Shown when the request never got through, so the page stays usable. */
+const OFFLINE = { error: "No connection. Please try again." };
+
 /**
  * "Customer showing a code?" — the one thing staff do at the counter.
  * Accepts any TravelTomo code (stop reward, big reward, stamp freebie),
@@ -41,7 +44,7 @@ export function RedeemCodeBox() {
             setError(null);
             setPreview(null);
             start(async () => {
-              const r = await lookupCode(code);
+              const r = await lookupCode(code).catch(() => OFFLINE);
               if ("error" in r) setError(r.error);
               else setPreview(r.preview);
             });
@@ -100,7 +103,7 @@ export function RedeemCodeBox() {
                   disabled={pending}
                   onClick={() =>
                     start(async () => {
-                      const r = await redeemCode(preview.code);
+                      const r = await redeemCode(preview.code).catch(() => OFFLINE);
                       if ("error" in r) {
                         toast.error(r.error);
                         return;
