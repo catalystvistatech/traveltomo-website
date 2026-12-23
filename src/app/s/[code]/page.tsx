@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { parseStampCode } from "@/lib/stamps";
+import { StampCard3D } from "@/components/stamp-card-3d";
 
 // Public landing page for a printed stamp-card QR. Scanned with the phone's
 // camera (not the app) it explains the card and sends the traveler to the
@@ -21,7 +22,7 @@ export default async function StampLandingPage({ params }: { params: Promise<{ c
     ? (
         await createAdminClient()
           .from("stamp_cards")
-          .select("title, stamps_required, reward_title, status, ends_at, stamp_method, welcome_bonus, business:businesses ( name, logo_url )")
+          .select("title, stamps_required, reward_title, status, ends_at, stamp_method, welcome_bonus, reward_valid_days, business:businesses ( name, logo_url )")
           .eq("qr_code_value", code)
           .maybeSingle()
       ).data
@@ -40,11 +41,17 @@ export default async function StampLandingPage({ params }: { params: Promise<{ c
               <p className="text-sm text-zinc-400">{business?.name}</p>
               <h1 className="text-2xl font-bold">{card.title}</h1>
             </div>
-            <div className="flex flex-wrap justify-center gap-2" aria-hidden>
-              {Array.from({ length: card.stamps_required }).map((_, i) => (
-                <span key={i} className="h-9 w-9 rounded-full border-2 border-dashed border-zinc-600" />
-              ))}
-            </div>
+            <StampCard3D
+              title={card.title}
+              businessName={business?.name}
+              stampsRequired={card.stamps_required}
+              rewardTitle={card.reward_title}
+              welcomeBonus={card.welcome_bonus}
+              stampMethod={card.stamp_method === "self_scan" ? "self_scan" : "staff_pin"}
+              rewardValidDays={card.reward_valid_days}
+              ended={ended}
+              endedLabel={card.status === "paused" ? "Paused" : "Ended"}
+            />
             <p className="text-zinc-300">
               Collect {card.stamps_required} stamps here and get{" "}
               <span className="font-semibold text-white">{card.reward_title}</span> free.

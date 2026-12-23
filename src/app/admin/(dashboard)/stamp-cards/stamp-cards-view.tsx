@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createStampCard, rotateStampCardPin, setStampCardStatus, type StampCardRow } from "@/lib/actions/stampCards";
 import { RedeemCodeBox } from "@/components/dashboard/redeem-code-box";
+import { StampCard3D, StampCardAppPreview } from "@/components/stamp-card-3d";
 
 type Business = { id: string; name: string };
 
@@ -24,7 +25,7 @@ export function StampCardsView({ cards, businesses }: { cards: StampCardRow[]; b
   const [showCreate, setShowCreate] = useState(cards.length === 0);
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-white">Stamp Cards</h1>
@@ -114,6 +115,7 @@ function CreateCard({
   }
 
   return (
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
     <Card className="border-zinc-800 bg-zinc-900">
       <CardContent className="space-y-6 pt-6">
         <p className="text-lg font-semibold text-white">Make a stamp card</p>
@@ -315,6 +317,19 @@ function CreateCard({
         </div>
       </CardContent>
     </Card>
+    <div className="min-w-0 xl:sticky xl:top-4">
+      <StampCardAppPreview
+        title={title}
+        businessName={business?.name}
+        stampsRequired={stamps}
+        rewardTitle={freebie}
+        welcomeBonus={welcomeBonus ? 1 : 0}
+        stampMethod={stampMethod}
+        rewardValidDays={validDays}
+        hint="Move your cursor over the card to tilt in 3D, or tap Preview stamp."
+      />
+    </div>
+    </div>
   );
 }
 
@@ -350,7 +365,7 @@ function CardItem({ card }: { card: StampCardRow }) {
           </Link>
         </div>
 
-        <div className="flex-1 space-y-4">
+        <div className="min-w-0 flex-1 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-xl font-bold text-white">{card.title}</p>
             <span
@@ -372,6 +387,24 @@ function CardItem({ card }: { card: StampCardRow }) {
             {card.reward_valid_days ? ` · freebie valid ${card.reward_valid_days} days` : " · freebie never expires"}
           </p>
           {card.stamp_method === "staff_pin" && card.staff_pin && <StaffCode cardId={card.id} pin={card.staff_pin} />}
+
+          <div className="max-w-md">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              Traveler 3D card preview
+            </p>
+            <StampCard3D
+              title={card.title}
+              businessName={card.business_name}
+              stampsRequired={card.stamps_required}
+              filledStamps={card.welcome_bonus}
+              rewardTitle={card.reward_title}
+              welcomeBonus={card.welcome_bonus}
+              stampMethod={card.stamp_method}
+              rewardValidDays={card.reward_valid_days}
+              ended={ended}
+              compact
+            />
+          </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Stat label="Collectors" value={card.stats.collectors} />
