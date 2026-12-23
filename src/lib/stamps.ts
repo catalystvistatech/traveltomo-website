@@ -87,7 +87,8 @@ export function stampErrorMessage(
 }
 
 export type RedeemResult =
-  | { ok: true; rewardTitle: string; cardTitle: string; userId: string; rewardId: string }
+  /** userId is null for a customer using the web card (no account to notify). */
+  | { ok: true; rewardTitle: string; cardTitle: string; userId: string | null; rewardId: string }
   | { ok: false; error: "not_found" | "forbidden" | "already_redeemed" | "expired" | "failed"; message: string };
 
 /**
@@ -136,7 +137,7 @@ export async function redeemStampReward(
     ok: true,
     rewardTitle: row.reward_title as string,
     cardTitle: card.title,
-    userId: row.user_id as string,
+    userId: (row.user_id as string | null) ?? null,
     rewardId: row.id as string,
   };
 }

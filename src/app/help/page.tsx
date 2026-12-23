@@ -32,7 +32,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "How do stamp cards work?",
-    a: "Some shops have a TravelTomo QR at the counter. Open the app, tap Stamps, then Scan — you get one stamp per visit. Fill the card and you get a freebie code to show the staff.",
+    a: "Some shops have a TravelTomo QR at the counter. Scan it with your phone's camera, type your first name, and tell the staff the number on your screen. They add your stamp, and a full card earns a freebie. Your card is saved in that phone's browser. With the app, tap Stamps, then Scan; those stamps are saved to your account and kept separate from cards in the browser.",
   },
   {
     q: "How do I change my photo or avatar?",

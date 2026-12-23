@@ -72,14 +72,16 @@ export async function POST(request: Request) {
         result.error === "not_found" ? 404 : result.error === "forbidden" ? 403 : result.error === "already_redeemed" ? 409 : 500;
       return NextResponse.json({ error: result.error, message: result.message }, { status });
     }
-    await emitNotification({
-      userId: result.userId,
-      kind: "reward_ready",
-      title: "Freebie claimed",
-      body: `Enjoy your ${result.rewardTitle}! Your ${result.cardTitle} card starts fresh.`,
-      icon: "gift.fill",
-      metadata: { stamp_reward_id: result.rewardId },
-    });
+    if (result.userId) {
+      await emitNotification({
+        userId: result.userId,
+        kind: "reward_ready",
+        title: "Freebie claimed",
+        body: `Enjoy your ${result.rewardTitle}! Your ${result.cardTitle} card starts fresh.`,
+        icon: "gift.fill",
+        metadata: { stamp_reward_id: result.rewardId },
+      });
+    }
     return NextResponse.json({
       data: { stamp_reward_id: result.rewardId, status: "redeemed", kind: "stamp_reward" },
     });

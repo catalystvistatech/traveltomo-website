@@ -41,7 +41,7 @@ export default async function StampPosterPage({ params }: { params: Promise<{ id
         <p className="text-sm font-semibold uppercase tracking-widest text-red-600">TravelTomo Stamp Card</p>
         <h1 className="text-4xl font-extrabold">{businessName}</h1>
         <p className="text-2xl">
-          {card.stamp_method === "staff_pin" ? "Scan when you order — our staff will stamp it." : "Scan on every visit."}
+          {card.stamp_method === "staff_pin" ? "Scan when you order. Our staff will stamp it." : "Scan on every visit."}
           <br />
           <span className="font-bold">
             {card.stamps_required} stamps = {card.reward_title}!
@@ -56,9 +56,17 @@ export default async function StampPosterPage({ params }: { params: Promise<{ id
           dangerouslySetInnerHTML={{ __html: svg }}
         />
         <p className="text-lg text-zinc-600">
-          Open the TravelTomo app → <b>Stamps</b> → <b>Scan</b>
-          <br />
-          No app yet? Scan with your camera to get it.
+          {card.stamp_method === "staff_pin" ? (
+            <>
+              Scan with your phone&apos;s camera. <b>No app needed.</b>
+            </>
+          ) : (
+            <>
+              Open the TravelTomo app → <b>Stamps</b> → <b>Scan</b>
+              <br />
+              No app yet? Scan with your camera to get it.
+            </>
+          )}
         </p>
       </div>
     </div>

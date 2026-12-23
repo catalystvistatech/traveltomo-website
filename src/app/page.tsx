@@ -347,7 +347,7 @@ function Features() {
     {
       icon: <QrCode className="h-5 w-5" />,
       title: "Stamp Cards & QR Rewards",
-      desc: "Scan a shop's QR to collect stamps and earn freebies and discounts.",
+      desc: "Scan a shop's QR to collect stamps and earn freebies. Many shops don't even need the app.",
     },
     {
       icon: <Award className="h-5 w-5" />,
@@ -400,7 +400,7 @@ function Features() {
 function ForMerchants() {
   const checklist = [
     "Make a quest in 3 steps: pick rewards, tap 6 nearby places, publish",
-    "Stamp cards: travelers scan your QR each visit and earn a freebie",
+    "Stamp cards: customers scan your QR each visit and earn a freebie, no app needed",
     "Photo and GPS check-ins prove travelers really visited",
     "Track visits and freebies in real time",
   ];

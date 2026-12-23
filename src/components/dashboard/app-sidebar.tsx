@@ -25,6 +25,7 @@ import {
   HelpCircle,
   UserCog,
   Stamp,
+  ScanLine,
   Globe,
 } from "lucide-react";
 import {
@@ -67,6 +68,7 @@ export function AppSidebar({ user }: { user: UserProfile }) {
       items: [
         { title: "Quests", href: "/admin/travel-challenges", icon: Trophy },
         { title: "Stamp Cards", href: "/admin/stamp-cards", icon: Stamp },
+        { title: "Counter", href: "/admin/counter", icon: ScanLine },
         { title: "Approve Visits", href: "/admin/completions", icon: CheckCircle2 },
         { title: "Profile", href: "/admin/business", icon: Store },
         { title: "Stop Templates", href: "/admin/template-library", icon: FileStack },
