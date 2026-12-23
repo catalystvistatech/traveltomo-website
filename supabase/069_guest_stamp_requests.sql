@@ -80,6 +80,10 @@ CREATE INDEX IF NOT EXISTS idx_stamp_card_rewards_request ON public.stamp_card_r
 -- Server only: no policies on purpose.
 ALTER TABLE public.stamp_guests   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stamp_requests ENABLE ROW LEVEL SECURITY;
+-- New tables no longer get access by default on Supabase (since Oct 30, 2026),
+-- so say who may use them: the server, and nobody else.
+REVOKE ALL ON public.stamp_guests, public.stamp_requests FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.stamp_guests, public.stamp_requests TO service_role;
 
 -- open_stamp_request --------------------------------------------------------
 --
