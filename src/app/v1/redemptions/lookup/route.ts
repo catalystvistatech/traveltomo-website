@@ -53,6 +53,7 @@ export async function GET(request: Request) {
       .select(
         `id, claim_code, reward_title, earned_at, redeemed_at,
          user:profiles!stamp_card_rewards_user_id_fkey ( id, display_name ),
+         guest:stamp_guests ( id, name ),
          card:stamp_cards!inner ( id, title, merchant_id, stamps_required, reward_description )`
       )
       .eq("claim_code", code)
@@ -68,7 +69,10 @@ export async function GET(request: Request) {
     if (!isStaff && card?.merchant_id !== user.id) {
       return NextResponse.json({ error: "forbidden" }, { status: 403 });
     }
-    return NextResponse.json({ data: { ...row, kind: "stamp_reward" } });
+    // Web-card customers have no profile; the app only knows `user`.
+    const { guest, ...reward } = row as unknown as { guest: { id: string; name: string } | null; user: unknown };
+    const customer = reward.user ?? (guest && { id: guest.id, display_name: guest.name });
+    return NextResponse.json({ data: { ...reward, user: customer, kind: "stamp_reward" } });
   }
 
   const { data, error } = await admin

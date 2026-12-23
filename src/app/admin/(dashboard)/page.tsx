@@ -157,6 +157,11 @@ export default async function DashboardPage() {
           <Link href="/admin/travel-challenges/new">
             <Button className="bg-red-600 hover:bg-red-700">Make a quest</Button>
           </Link>
+          <Link href="/admin/counter">
+            <Button variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
+              Counter screen
+            </Button>
+          </Link>
           <Link href="/admin/stamp-cards">
             <Button variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
               Stamp cards

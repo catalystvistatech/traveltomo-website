@@ -48,7 +48,7 @@ export async function listStampCards(): Promise<StampCardRow[]> {
   const ids = cards.map((c) => c.id);
   const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const [{ data: stamps }, { data: rewards }] = await Promise.all([
-    supabase.from("stamp_card_stamps").select("card_id, user_id, stamped_at").in("card_id", ids).limit(10000),
+    supabase.from("stamp_card_stamps").select("card_id, user_id, guest_id, stamped_at").in("card_id", ids).limit(10000),
     supabase.from("stamp_card_rewards").select("card_id, redeemed_at").in("card_id", ids).limit(10000),
   ]);
 
@@ -74,7 +74,7 @@ export async function listStampCards(): Promise<StampCardRow[]> {
         qr_url: url,
         qr_svg: await QRCode.toString(url, { type: "svg", margin: 1, errorCorrectionLevel: "M" }),
         stats: {
-          collectors: new Set(mine.map((s) => s.user_id)).size,
+          collectors: new Set(mine.map((s) => s.user_id ?? s.guest_id)).size,
           stampsThisWeek: mine.filter((s) => s.stamped_at >= weekAgo).length,
           freebiesEarned: won.length,
           freebiesGiven: won.filter((r) => r.redeemed_at).length,

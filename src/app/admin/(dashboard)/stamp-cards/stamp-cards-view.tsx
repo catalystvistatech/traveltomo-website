@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Gift, KeyRound, Pause, Play, Printer, QrCode, RefreshCw, ScanLine, Stamp, Trash2 } from "lucide-react";
+import { Gift, KeyRound, Pause, Play, Printer, QrCode, RefreshCw, ScanLine, Stamp, Store, Trash2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,13 +30,21 @@ export function StampCardsView({ cards, businesses }: { cards: StampCardRow[]; b
         <div>
           <h1 className="text-2xl font-bold text-white">Stamp Cards</h1>
           <p className="mt-1 text-zinc-400">
-            Bring travelers back. They scan your QR on every visit, and get a freebie when the card is full.
+            Bring customers back. They scan your QR on every visit, and get a freebie when the card is full.
           </p>
         </div>
         {cards.length > 0 && !showCreate && (
-          <Button onClick={() => setShowCreate(true)} className="gap-2 bg-red-600 text-white hover:bg-red-700">
-            <Stamp className="h-4 w-4" /> New stamp card
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/admin/counter"
+              className="inline-flex h-8 items-center gap-2 rounded-lg bg-red-600 px-3 text-sm font-medium text-white hover:bg-red-700"
+            >
+              <Store className="h-4 w-4" /> Open counter screen
+            </Link>
+            <Button variant="outline" onClick={() => setShowCreate(true)} className="gap-2 border-zinc-700 text-zinc-300">
+              <Stamp className="h-4 w-4" /> New stamp card
+            </Button>
+          </div>
         )}
       </div>
 
@@ -57,8 +65,8 @@ export function StampCardsView({ cards, businesses }: { cards: StampCardRow[]; b
 function HowItWorks() {
   const steps = [
     { icon: QrCode, title: "Print your QR", text: "Put it on the counter or table." },
-    { icon: ScanLine, title: "Travelers scan it", text: "Then your staff type the 4-digit stamp code on their phone — only real purchases count." },
-    { icon: Gift, title: "Card full = freebie", text: "They show a code; type it in the box below and hand it over." },
+    { icon: ScanLine, title: "Customers scan it", text: "No app needed. They show up on your counter screen and staff tap to give a stamp." },
+    { icon: Gift, title: "Card full = freebie", text: "They ask for it from their phone. Tap Given on the counter screen, or type their code below." },
   ];
   return (
     <div className="grid gap-3 sm:grid-cols-3">
@@ -206,12 +214,12 @@ function CreateCard({
               }`}
             >
               <p className="flex items-center gap-1.5 font-medium text-white">
-                <KeyRound className="h-4 w-4 text-red-400" /> Staff enter a code{" "}
+                <KeyRound className="h-4 w-4 text-red-400" /> Staff confirm it{" "}
                 <span className="rounded-full bg-green-600/20 px-2 py-0.5 text-[10px] font-semibold text-green-300">Recommended</span>
               </p>
               <p className="mt-1 text-xs text-zinc-400">
-                After scanning, your staff type a 4-digit code on the customer&apos;s phone and can give up to 3
-                stamps for big orders. Only real purchases earn stamps.
+                Staff tap to give up to 3 stamps on the counter screen. Customers in the TravelTomo app hand over
+                their phone for a 4-digit code instead. Only real purchases earn stamps.
               </p>
             </button>
             <button
@@ -226,7 +234,8 @@ function CreateCard({
                 <ScanLine className="h-4 w-4 text-red-400" /> Customers scan on their own
               </p>
               <p className="mt-1 text-xs text-zinc-400">
-                No staff needed. Anyone at your shop can collect one stamp every 12 hours, even without buying.
+                No staff needed, but customers must have the TravelTomo app. Anyone at your shop can collect one stamp
+                every 12 hours, even without buying.
               </p>
             </button>
           </div>
@@ -382,7 +391,7 @@ function CardItem({ card }: { card: StampCardRow }) {
             {card.ends_at && ` · until ${new Date(card.ends_at).toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" })}`}
           </p>
           <p className="text-sm text-zinc-500">
-            {card.stamp_method === "staff_pin" ? "Staff enter a code" : "Customers scan on their own"}
+            {card.stamp_method === "staff_pin" ? "Staff confirm each stamp" : "Customers scan on their own (app only)"}
             {card.welcome_bonus > 0 && " · welcome bonus stamp"}
             {card.reward_valid_days ? ` · freebie valid ${card.reward_valid_days} days` : " · freebie never expires"}
           </p>
@@ -478,7 +487,7 @@ function StaffCode({ cardId, pin }: { cardId: string; pin: string }) {
     <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-3">
       <KeyRound className="h-5 w-5 text-red-400" />
       <div>
-        <p className="text-xs text-zinc-400">Staff stamp code — keep it behind the counter</p>
+        <p className="text-xs text-zinc-400">Staff code for customers using the app. Keep it behind the counter.</p>
         <p className="font-mono text-2xl font-bold tracking-[0.3em] text-white">{pin}</p>
       </div>
       <Button

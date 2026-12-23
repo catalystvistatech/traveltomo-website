@@ -13,6 +13,8 @@ export interface StampCard3DProps {
   rewardTitle: string;
   welcomeBonus?: number;
   stampMethod?: "staff_pin" | "self_scan";
+  /** Pill text instead of the app's "Staff code" / "Self-scan" wording. */
+  methodLabel?: string;
   rewardValidDays?: number | null;
   ended?: boolean;
   /** Pill text when `ended`: a paused card is not running but hasn't ended. */
@@ -35,6 +37,7 @@ export function StampCard3D({
   rewardTitle,
   welcomeBonus = 0,
   stampMethod = "staff_pin",
+  methodLabel,
   rewardValidDays = null,
   ended = false,
   endedLabel = "Ended",
@@ -264,9 +267,7 @@ export function StampCard3D({
             <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-300">
               {ended
                 ? endedLabel
-                : stampMethod === "staff_pin"
-                  ? "Staff code"
-                  : "Self-scan"}
+                : (methodLabel ?? (stampMethod === "staff_pin" ? "Staff code" : "Self-scan"))}
               {rewardValidDays && !ended ? ` · ${rewardValidDays}d` : ""}
             </span>
           </div>

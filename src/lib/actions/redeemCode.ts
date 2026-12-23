@@ -53,11 +53,15 @@ export async function lookupCode(raw: string): Promise<{ preview: CodePreview } 
   const admin = createAdminClient();
 
   if (code.startsWith(STAMP_REWARD_PREFIX)) {
-    const { data } = await admin
+    const { data, error } = await admin
       .from("stamp_card_rewards")
-      .select("reward_title, redeemed_at, expires_at, user:profiles!stamp_card_rewards_user_id_fkey ( display_name ), card:stamp_cards!inner ( title, merchant_id )")
+      .select("reward_title, redeemed_at, expires_at, user:profiles!stamp_card_rewards_user_id_fkey ( display_name ), guest:stamp_guests ( name ), card:stamp_cards!inner ( title, merchant_id )")
       .eq("claim_code", code)
       .maybeSingle();
+    if (error) {
+      console.error("lookupCode stamp reward failed", error.message);
+      return { error: "Something went wrong. Please try again." };
+    }
     const card = (data as unknown as { card?: { title: string; merchant_id: string } } | null)?.card;
     if (!data || !card || (ctx.merchantScopeId && card.merchant_id !== ctx.merchantScopeId)) {
       return { error: "No freebie found for that code at your business." };
@@ -66,7 +70,10 @@ export async function lookupCode(raw: string): Promise<{ preview: CodePreview } 
       preview: {
         code,
         kind: "stamp_reward",
-        traveler: (data as unknown as { user?: { display_name?: string | null } }).user?.display_name ?? "Traveler",
+        traveler:
+          (data as unknown as { user?: { display_name?: string | null } | null }).user?.display_name ??
+          (data as unknown as { guest?: { name: string } | null }).guest?.name ??
+          "Traveler",
         reward: data.reward_title as string,
         context: `Full stamp card · ${card.title}`,
         proofUrl: null,
@@ -147,14 +154,16 @@ export async function redeemCode(raw: string): Promise<{ success: true; message:
   if (preview.kind === "stamp_reward") {
     const r = await redeemStampReward(admin, preview.code, ctx.scope.actor.id, ctx.merchantScopeId);
     if (!r.ok) return { error: r.message };
-    await emitNotification({
-      userId: r.userId,
-      kind: "reward_ready",
-      title: "Freebie claimed",
-      body: `Enjoy your ${r.rewardTitle}! Your ${r.cardTitle} card starts fresh.`,
-      icon: "gift.fill",
-      metadata: { stamp_reward_id: r.rewardId },
-    });
+    if (r.userId) {
+      await emitNotification({
+        userId: r.userId,
+        kind: "reward_ready",
+        title: "Freebie claimed",
+        body: `Enjoy your ${r.rewardTitle}! Your ${r.cardTitle} card starts fresh.`,
+        icon: "gift.fill",
+        metadata: { stamp_reward_id: r.rewardId },
+      });
+    }
   } else if (preview.kind === "big_reward") {
     const now = new Date().toISOString();
     const { data: updated, error } = await admin

@@ -11,7 +11,7 @@ export const metadata: Metadata = pageMetadata({
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="October 24, 2026">
+    <LegalPage title="Privacy Policy" updated="December 23, 2026">
       <section>
         <p>
           TravelTomo (&ldquo;TravelTomo&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;) is operated by Catalyst Vista
@@ -44,6 +44,12 @@ export default function PrivacyPage() {
           <li>
             <strong>Activity</strong> — quests you start, stops you complete, stamps, rewards and reward codes,
             experience points, skips and notifications.
+          </li>
+          <li>
+            <strong>Stamp cards without the app</strong> — if you collect stamps in your phone&rsquo;s browser, the
+            first name you type and your stamps and freebies at that shop. A cookie on your phone remembers your
+            card. The shop&rsquo;s staff see your name while they confirm a stamp. We don&rsquo;t use your location
+            for these.
           </li>
           <li>
             <strong>Purchases</strong> — whether you have an active Unlimited Pass. Payments are handled by
@@ -106,6 +112,11 @@ export default function PrivacyPage() {
           We keep your information while your account is active. You can delete your account at any time in the
           app under <strong>Settings → Delete Account</strong>, or by emailing us. Deleting your account removes
           your profile and activity; we may keep limited records where the law requires it.
+        </p>
+        <p className="mt-3">
+          Stamp cards used without the app have no account. We delete them 400 days after you last asked for a
+          stamp. To have yours deleted sooner, email us the shop, the first name you typed and when you last
+          collected a stamp.
         </p>
       </section>
 
