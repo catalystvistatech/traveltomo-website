@@ -7,13 +7,14 @@ import {
   type UserProfile,
 } from "@/lib/actions/auth";
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
-import { AppSidebar } from "@/components/dashboard/app-sidebar";
+import { AppSidebar, MerchantHeader } from "@/components/dashboard/app-sidebar";
+import { DraftScope, PrimaryButton, PrimaryLink, SecondaryButton } from "@/components/dashboard/merchant-ui";
 import { ActAsBanner } from "@/components/dashboard/act-as-banner";
 import { resolveMerchantScope } from "@/lib/actions/scope";
 import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { LogOut, Store, ArrowLeft, Clock, XCircle, PauseCircle } from "lucide-react";
+import "./merchant-ui.css";
 
 export default async function DashboardLayout({
   children,
@@ -26,6 +27,27 @@ export default async function DashboardLayout({
 
   if (user.role === "user") {
     return <AccessDeniedScreen user={user} />;
+  }
+
+  // Shop owners get larger text and a simple header. Staff never do, also while
+  // acting as a merchant: their own role stays "superadmin".
+  if (user.role === "merchant") {
+    return (
+      <SidebarProvider
+        data-ui="merchant"
+        style={{ "--sidebar-width": "19rem" } as React.CSSProperties}
+      >
+        <AppSidebar user={user} />
+        <SidebarInset className="min-w-0">
+          <MerchantHeader />
+          <div className="min-w-0 flex-1 bg-zinc-950 p-4 md:p-6">
+            <DraftScope accountId={user.id} merchantId={user.id}>
+              {children}
+            </DraftScope>
+          </div>
+        </SidebarInset>
+      </SidebarProvider>
+    );
   }
 
   // Resolved server-side on every render, so the banner cannot disagree with
@@ -58,7 +80,11 @@ export default async function DashboardLayout({
             {actingAs ? `acting as merchant` : user.role}
           </Badge>
         </header>
-        <main className="flex-1 bg-zinc-950 p-6">{children}</main>
+        <main className="flex-1 bg-zinc-950 p-6">
+          <DraftScope accountId={user.id} merchantId={scope?.merchantId ?? user.id}>
+            {children}
+          </DraftScope>
+        </main>
       </SidebarInset>
     </SidebarProvider>
   );
@@ -79,13 +105,15 @@ function AccessDeniedScreen({ user }: { user: UserProfile }) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 text-white">
-      <div className="w-full max-w-md space-y-6 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8 shadow-xl">
+    <div
+      data-ui="merchant"
+      className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-6 text-white"
+    >
+      <div className="w-full max-w-md space-y-6 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 shadow-xl sm:p-8">
         <header className="space-y-2 text-center">
-          <h1 className="text-2xl font-bold">Merchant access required</h1>
-          <p className="text-sm text-zinc-400">
-            The <span className="font-mono">/admin</span> dashboard is for approved
-            merchants and admins only. Your account is currently a traveler.
+          <h1 className="text-2xl font-bold">This page is for shop owners</h1>
+          <p className="text-sm text-zinc-300">
+            You are signed in with a traveler account.
           </p>
         </header>
 
@@ -109,23 +137,19 @@ function AccessDeniedScreen({ user }: { user: UserProfile }) {
         />
 
         <form action={handleSignOut} className="flex flex-col gap-2">
-          <Button
-            type="submit"
-            variant="outline"
-            className="w-full border-zinc-700 text-white hover:bg-zinc-800"
-          >
-            <LogOut className="mr-2 h-4 w-4" />
+          <SecondaryButton type="submit">
+            <LogOut className="size-5" aria-hidden />
             Sign out
-          </Button>
+          </SecondaryButton>
         </form>
 
         <div className="text-center">
           <Link
             href="/"
-            className="inline-flex items-center gap-2 text-xs text-zinc-500 hover:text-white"
+            className="inline-flex min-h-12 items-center gap-2 text-sm text-zinc-300 underline underline-offset-4 hover:text-white"
           >
-            <ArrowLeft className="h-3 w-3" />
-            Back to traveltomo.app
+            <ArrowLeft className="size-5" aria-hidden />
+            Go to the TravelTomo website
           </Link>
         </div>
       </div>
@@ -145,9 +169,10 @@ function MerchantRequestPanel({
       <div className="flex items-start gap-3 rounded-lg border border-yellow-900/60 bg-yellow-900/10 p-4 text-sm text-yellow-300">
         <Clock className="mt-0.5 h-4 w-4 shrink-0" />
         <div>
-          <p className="font-medium">Merchant application submitted</p>
-          <p className="text-xs text-yellow-400/80">
-            An admin will review your request and upgrade your account soon.
+          <p className="font-medium">We are checking your account.</p>
+          <p className="text-xs text-yellow-200">
+            You do not need to do anything now. Come back to this page to see
+            the answer.
           </p>
         </div>
       </div>
@@ -156,44 +181,42 @@ function MerchantRequestPanel({
 
   if (status === "rejected") {
     return (
-      <div className="flex items-start gap-3 rounded-lg border border-red-900/60 bg-red-900/10 p-4 text-sm text-red-300">
-        <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-        <div>
-          <p className="font-medium">Merchant application rejected</p>
-          <p className="text-xs text-red-400/80">
-            Contact support if you think this was a mistake.
-          </p>
+      <div className="space-y-3">
+        <div className="flex items-start gap-3 rounded-lg border border-red-900/60 bg-red-900/10 p-4 text-sm text-red-300">
+          <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-medium">We could not approve your shop account.</p>
+            <p className="text-xs text-red-200">Please ask us for help.</p>
+          </div>
         </div>
+        <PrimaryLink href="/help">Get help</PrimaryLink>
       </div>
     );
   }
 
   if (status === "suspended") {
     return (
-      <div className="flex items-start gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 text-sm text-zinc-300">
-        <PauseCircle className="mt-0.5 h-4 w-4 shrink-0" />
-        <div>
-          <p className="font-medium">Merchant access suspended</p>
-          <p className="text-xs text-zinc-400">
-            Your merchant role was paused by an admin. Reach out to support to
-            restore access.
-          </p>
+      <div className="space-y-3">
+        <div className="flex items-start gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 text-sm text-zinc-300">
+          <PauseCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-medium">Your shop account is paused by TravelTomo.</p>
+            <p className="text-xs text-zinc-300">Please ask us for help.</p>
+          </div>
         </div>
+        <PrimaryLink href="/help">Get help</PrimaryLink>
       </div>
     );
   }
 
   return (
     <form action={requestAction} className="space-y-2">
-      <Button
-        type="submit"
-        className="w-full bg-red-600 text-white hover:bg-red-700"
-      >
-        <Store className="mr-2 h-4 w-4" />
-        Request merchant access
-      </Button>
-      <p className="text-center text-xs text-zinc-500">
-        Applications are reviewed by a TravelTomo admin.
+      <PrimaryButton type="submit">
+        <Store className="size-5" aria-hidden />
+        Ask for a shop account
+      </PrimaryButton>
+      <p className="text-center text-xs text-zinc-300">
+        We check every request before you can add a shop.
       </p>
     </form>
   );

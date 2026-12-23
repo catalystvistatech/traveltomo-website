@@ -9,29 +9,52 @@ export type RecommendationStatus = {
   isMerchant: boolean;
   businessVerified: boolean;
   businessVerificationStatus: string | null;
+  /** What the reviewer wrote, such as why the shop was rejected. */
+  verificationNotes: string | null;
+  /** Another shop of this owner that was rejected. */
+  otherRejectedShop: { name: string; notes: string | null } | null;
   hasLocation: boolean;
   hasHours: boolean;
   isOpenNow: boolean;
   hasActivePromotion: boolean;
   liveTravelChallenges: number;
+  /** Quests in any state except Trash. */
+  questCount: number;
+  /** The newest quest that is past its last day. */
+  endedQuestId: string | null;
+  /** The newest quest that was never started. */
+  unfinishedQuestId: string | null;
+  /** Stamp cards that were not stopped for good. */
+  stampCardCount: number;
+  /** Stamp cards that customers can use now: not paused and not ended. */
+  runningStampCards: number;
   isRecommendable: boolean;
   blockers: string[];
 };
 
 /**
  * Summarises whether the current merchant is currently visible to travelers.
- * Backs the "Recommendation Status" card on the dashboard home.
+ * Backs the "Recommendation Status" card on the staff home and the
+ * "Do this now" card on the merchant home. Throws when the shop, quests or
+ * stamp cards cannot be read, so a failed load never looks like "no shop yet".
  */
 export async function getRecommendationStatus(): Promise<RecommendationStatus> {
   const empty: RecommendationStatus = {
     isMerchant: false,
     businessVerified: false,
     businessVerificationStatus: null,
+    verificationNotes: null,
+    otherRejectedShop: null,
     hasLocation: false,
     hasHours: false,
     isOpenNow: false,
     hasActivePromotion: false,
     liveTravelChallenges: 0,
+    questCount: 0,
+    endedQuestId: null,
+    unfinishedQuestId: null,
+    stampCardCount: 0,
+    runningStampCards: 0,
     isRecommendable: false,
     blockers: [],
   };
@@ -46,17 +69,26 @@ export async function getRecommendationStatus(): Promise<RecommendationStatus> {
 
   // With multi-business support, prefer the approved business; fall back
   // to the first one so the status card still shows useful info.
-  const { data: bizRows } = await supabase
+  const { data: bizRows, error: bizError } = await supabase
     .from("businesses")
-    .select("id, verification_status, latitude, longitude, hours, service_radius_meters, timezone")
+    .select("id, name, verification_status, verification_notes, latitude, longitude, hours, service_radius_meters, timezone")
     .eq("merchant_id", user.id)
     .order("created_at", { ascending: true });
+  if (bizError) throw new Error(bizError.message);
 
   const allBiz = bizRows ?? [];
   const biz = allBiz.find((b) => b.verification_status === "approved") ?? allBiz[0] ?? null;
 
   const businessVerified = biz?.verification_status === "approved";
   const businessVerificationStatus = (biz?.verification_status as string | null) ?? null;
+  const verificationNotes = (biz?.verification_notes as string | null)?.trim() || null;
+  const rejected = allBiz.find((b) => b.verification_status === "rejected" && b.id !== biz?.id);
+  const otherRejectedShop = rejected
+    ? {
+        name: rejected.name as string,
+        notes: (rejected.verification_notes as string | null)?.trim() || null,
+      }
+    : null;
   const hasLocation = !!biz?.latitude && !!biz?.longitude;
   const hasHours =
     !!biz?.hours && typeof biz.hours === "object" && Object.keys(biz.hours as Record<string, unknown>).length > 0;
@@ -92,17 +124,34 @@ export async function getRecommendationStatus(): Promise<RecommendationStatus> {
   // Count quests that travelers can actually play right now: live AND
   // inside their dates (Philippine time). Quests past their last day are
   // counted separately so the dashboard can say "run it again".
-  const { data: liveQuests } = await supabase
-    .from("travel_challenges")
-    .select("status, date_range_start, date_range_end")
-    .eq("merchant_id", user.id)
-    .in("status", ["live", "expired"]);
+  const [{ data: quests, error: questError }, { data: stampCards, error: stampCardError }] =
+    await Promise.all([
+      supabase
+        .from("travel_challenges")
+        .select("id, status, date_range_start, date_range_end")
+        .eq("merchant_id", user.id)
+        .neq("status", "deleted")
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("stamp_cards")
+        .select("status, ends_at")
+        .eq("merchant_id", user.id)
+        .neq("status", "archived"),
+    ]);
+  const loadError = questError ?? stampCardError;
+  if (loadError) throw new Error(loadError.message);
+  const liveQuests = (quests ?? []).filter((q) => q.status === "live" || q.status === "expired");
   const today = manilaToday();
-  const liveTravelChallenges = (liveQuests ?? []).filter((q) =>
+  const liveTravelChallenges = liveQuests.filter((q) =>
     isQuestPlayable(q as QuestWindow, today)
   ).length;
-  const endedQuests = (liveQuests ?? []).filter(
-    (q) => questState(q as QuestWindow, today) === "ended"
+  const ended = liveQuests.filter((q) => questState(q as QuestWindow, today) === "ended");
+  const endedQuests = ended.length;
+  // The quest pages call both of these "Not finished".
+  const unfinished = (quests ?? []).find((q) => q.status === "draft" || q.status === "rejected");
+  // Same rule as listStampCards.
+  const runningStampCards = (stampCards ?? []).filter(
+    (c) => c.status === "active" && (c.ends_at == null || new Date(c.ends_at as string).getTime() > Date.now())
   ).length;
 
   // Only what really decides whether travelers see you. Opening hours and
@@ -125,11 +174,18 @@ export async function getRecommendationStatus(): Promise<RecommendationStatus> {
     isMerchant: true,
     businessVerified,
     businessVerificationStatus,
+    verificationNotes,
+    otherRejectedShop,
     hasLocation,
     hasHours,
     isOpenNow,
     hasActivePromotion,
     liveTravelChallenges,
+    questCount: quests?.length ?? 0,
+    endedQuestId: (ended[0]?.id as string | undefined) ?? null,
+    unfinishedQuestId: (unfinished?.id as string | undefined) ?? null,
+    stampCardCount: stampCards?.length ?? 0,
+    runningStampCards,
     isRecommendable,
     blockers,
   };

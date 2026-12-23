@@ -12,6 +12,7 @@ import {
 } from "@/lib/validations/marketplace";
 import { revalidatePath } from "next/cache";
 import { randomUUID } from "crypto";
+import { z } from "zod";
 import { manilaToday, QUEST_END_RULE_MESSAGE, questHasEnd } from "@/lib/quest-dates";
 
 /**
@@ -68,8 +69,11 @@ function isSuperadmin(role: string | undefined | null): boolean {
 function travelChallengePublishStopError(stopCount: number): string | null {
   if (stopCount >= TRAVEL_CHALLENGE_STOP_COUNT) return null;
   const remaining = TRAVEL_CHALLENGE_STOP_COUNT - stopCount;
-  return `Quests need ${TRAVEL_CHALLENGE_STOP_COUNT} stops before publishing (matches the dice roll board). Add ${remaining} more stop${remaining === 1 ? "" : "s"}.`;
+  return `A quest needs ${TRAVEL_CHALLENGE_STOP_COUNT} places. Add ${remaining} more place${remaining === 1 ? "" : "s"}.`;
 }
+
+/** Statuses travelers can see and play, for a quest and for each of its stops. */
+const VISIBLE_STATUSES = ["live", "approved"];
 
 async function getApprovedBusiness(userId: string) {
   const supabase = await createClient();
@@ -117,12 +121,21 @@ export async function listMerchantBusinesses() {
   const scope = await resolveMerchantScope();
   if (!scope) return [];
   const supabase = await createClient();
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("businesses")
-    .select("id, name, city, verification_status")
+    .select("id, name, city, verification_status, latitude, longitude")
     .eq("merchant_id", scope.merchantId)
     .order("created_at", { ascending: true });
-  return (data ?? []) as { id: string; name: string; city: string | null; verification_status: string }[];
+  // A failed load must not look like an account with no shop.
+  if (error) throw new Error(`listMerchantBusinesses: ${error.message}`);
+  return (data ?? []) as {
+    id: string;
+    name: string;
+    city: string | null;
+    verification_status: string;
+    latitude: number | null;
+    longitude: number | null;
+  }[];
 }
 
 export async function listTravelChallenges() {
@@ -145,28 +158,57 @@ export async function listTravelChallenges() {
     .order("created_at", { ascending: false });
 
   if (scopeId) query.eq("merchant_id", scopeId);
-  const { data } = await query;
+  const { data, error } = await query;
+  // A failed load must not look like "no quests yet".
+  if (error) throw new Error(`listTravelChallenges: ${error.message}`);
   return data ?? [];
 }
 
+/**
+ * One quest with its stops, for the quest page.
+ *
+ * updateChildChallenge overwrites the whole stop and its reward, so every
+ * column it writes must be selected here for the edit form to send back.
+ * A column missing from this list is reset to its default on the next save.
+ */
 export async function getTravelChallenge(id: string) {
   const supabase = await createClient();
   const { data } = await supabase
     .from("travel_challenges")
     .select(
-      "*, business:businesses!travel_challenges_business_id_fkey(name, city), challenges(id, title, description, status, establishment_type, latitude, longitude, time_of_day_start, time_of_day_end, days_of_week, max_completions, current_completions, xp_reward, duration_minutes, verification_type, rewards(title, description, discount_type, discount_value))"
+      "*, business:businesses!travel_challenges_business_id_fkey(name, city, latitude, longitude), challenges(id, title, description, instructions, type, status, establishment_type, latitude, longitude, radius_meters, time_of_day_start, time_of_day_end, days_of_week, max_completions, current_completions, xp_reward, duration_minutes, verification_type, quiz_question, quiz_choices, quiz_answer, rewards(title, description, discount_type, discount_value, max_redemptions, expires_at))"
     )
     .eq("id", id)
+    // Without an order, a stop can jump to another spot after it is edited.
+    .order("created_at", { referencedTable: "challenges" })
     .single();
   return data;
 }
 
-export async function createTravelChallenge(input: unknown) {
+/** An id made in the browser, so a second try can find what the first one saved. */
+const browserId = z.string().uuid().optional();
+const TRY_AGAIN = "Something went wrong. Please try again.";
+
+/**
+ * `newId` is optional. When this merchant already has a quest with that id (an
+ * earlier try whose answer was lost), it is returned with `alreadySaved` and
+ * not changed.
+ */
+export async function createTravelChallenge(
+  input: unknown,
+  newId?: string
+): Promise<{ success: true; id: string; alreadySaved?: true } | { error: Record<string, unknown> }> {
   const parsed = travelChallengeSchema.safeParse(input);
   if (!parsed.success) return { error: parsed.error.flatten().fieldErrors };
+  if (!browserId.safeParse(newId).success) return { error: { _form: [TRY_AGAIN] } };
 
   const gate = await assertApprovedMerchant();
   if ("error" in gate) return { error: { _form: [gate.error] } };
+
+  // Before anything is written: a repeated try must not save the prize twice.
+  if (newId && (await merchantHasQuest(newId, gate.merchantId))) {
+    return { success: true, id: newId, alreadySaved: true };
+  }
 
   // If the merchant specified a business_id, verify it belongs to them.
   // Regular merchants must use an approved business; superadmins can use
@@ -216,6 +258,7 @@ export async function createTravelChallenge(input: unknown) {
   const { data, error } = await supabase
     .from("travel_challenges")
     .insert({
+      ...(newId ? { id: newId } : {}),
       merchant_id: gate.merchantId,
       business_id: selectedBizId,
       title: parsed.data.title,
@@ -234,7 +277,16 @@ export async function createTravelChallenge(input: unknown) {
     .select("id")
     .single();
 
-  if (error) return { error: { _form: [error.message] } };
+  if (error) {
+    // The first try was saved while this one was on its way.
+    if (error.code === "23505" && newId) {
+      if (await merchantHasQuest(newId, gate.merchantId)) {
+        return { success: true, id: newId, alreadySaved: true };
+      }
+      return { error: { _form: [TRY_AGAIN] } };
+    }
+    return { error: { _form: [error.message] } };
+  }
   await recordActAsChange(gate.scope, {
     action: "createTravelChallenge",
     entityType: "travel_challenge",
@@ -243,6 +295,17 @@ export async function createTravelChallenge(input: unknown) {
   });
   revalidatePath("/admin", "layout");
   return { success: true, id: data.id };
+}
+
+async function merchantHasQuest(id: string, merchantId: string): Promise<boolean> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("travel_challenges")
+    .select("id")
+    .eq("id", id)
+    .eq("merchant_id", merchantId)
+    .maybeSingle();
+  return !!data;
 }
 
 /**
@@ -636,13 +699,16 @@ export async function reviewTravelChallenge(
 export async function addChildChallenge(
   travelChallengeId: string,
   input: unknown,
-  // When true, the new stop is forced to `draft` even if the parent set is
-  // already live -- lets a merchant stage a stop without exposing it to
-  // players until the set is (re)published.
-  asDraft = false
+  // Keeps the new stop as `draft` until the quest is published. Refused when
+  // the quest is already live.
+  asDraft = false,
+  // Optional id made in the browser. If an earlier try already saved this place
+  // in this quest, it gets these answers instead of being added twice.
+  newId?: string
 ) {
   const parsed = childChallengeSchema.safeParse(input);
   if (!parsed.success) return { error: parsed.error.flatten().fieldErrors };
+  if (!browserId.safeParse(newId).success) return { error: { _form: [TRY_AGAIN] } };
 
   const gate = await assertApprovedMerchant();
   if ("error" in gate) return { error: { _form: [gate.error] } };
@@ -668,9 +734,44 @@ export async function addChildChallenge(
   // (the publish flow only runs from draft/rejected) and the iOS app
   // never counts them - the "0 / 2 stops" bug where a 6-stop quest
   // only shows the 2 stops that existed at publish time.
-  const parentLive =
-    (parent as { status?: string }).status === "live" ||
-    (parent as { status?: string }).status === "approved";
+  const parentLive = VISIBLE_STATUSES.includes(parent.status as string);
+  // Publish only runs from draft/rejected, so a draft stop on a live quest
+  // would stay hidden while still counting as one of the 6.
+  if (asDraft && parentLive) {
+    return {
+      error: { _form: ["This quest is on, so a place cannot be saved for later. Add it now instead."] },
+    };
+  }
+
+  const prize = {
+    // Same id as the place, so a repeated try cannot add a second prize.
+    ...(newId ? { id: newId } : {}),
+    merchant_id: parent.merchant_id,
+    title: parsed.data.reward_title,
+    description: parsed.data.reward_description || null,
+    discount_type: parsed.data.reward_discount_type,
+    discount_value: parsed.data.reward_discount_value ?? null,
+    max_redemptions: parsed.data.reward_max_redemptions ?? null,
+    expires_at: parsed.data.reward_expires_at || null,
+    qr_code_value: `TT-RW-${randomUUID()}`,
+  };
+
+  if (newId) {
+    const { data: saved, error: savedError } = await supabase
+      .from("challenges")
+      .select("id")
+      .eq("id", newId)
+      .eq("travel_challenge_id", travelChallengeId)
+      .eq("merchant_id", parent.merchant_id)
+      .maybeSingle();
+    if (savedError) return { error: { _form: [savedError.message] } };
+    if (saved) {
+      // The earlier try may have stopped before it saved the prize.
+      const { error: prizeError } = await supabase.from("rewards").insert({ ...prize, challenge_id: newId });
+      if (prizeError && prizeError.code !== "23505") return { error: { _form: [prizeError.message] } };
+      return updateChildChallenge(newId, input);
+    }
+  }
 
   const { count } = await supabase
     .from("challenges")
@@ -680,7 +781,7 @@ export async function addChildChallenge(
     return {
       error: {
         _form: [
-          `Maximum ${TRAVEL_CHALLENGE_STOP_COUNT} stops per quest.`,
+          `A quest can have only ${TRAVEL_CHALLENGE_STOP_COUNT} places.`,
         ],
       },
     };
@@ -690,11 +791,11 @@ export async function addChildChallenge(
   if (!biz) return { error: { _form: ["Business profile missing"] } };
 
   const challengeQR = `TT-CH-${randomUUID()}`;
-  const rewardQR = `TT-RW-${randomUUID()}`;
 
   const { data: ch, error: chErr } = await supabase
     .from("challenges")
     .insert({
+      ...(newId ? { id: newId } : {}),
       merchant_id: parent.merchant_id,
       travel_challenge_id: travelChallengeId,
       title: parsed.data.title,
@@ -718,27 +819,21 @@ export async function addChildChallenge(
         : null,
       quiz_answer: parsed.data.quiz_answer || null,
       qr_code_value: challengeQR,
-      status: !asDraft && parentLive ? "live" : "draft",
-      approved_at: !asDraft && parentLive ? new Date().toISOString() : null,
+      status: parentLive ? "live" : "draft",
+      approved_at: parentLive ? new Date().toISOString() : null,
     })
     .select("id")
     .single();
 
-  if (chErr) return { error: { _form: [chErr.message] } };
+  if (chErr) {
+    // The first try was saved while this one was on its way; the next try finds it.
+    const sentTwice = chErr.code === "23505" && newId;
+    return { error: { _form: [sentTwice ? TRY_AGAIN : chErr.message] } };
+  }
 
-  const { error: rwErr } = await supabase.from("rewards").insert({
-    challenge_id: ch.id,
-    merchant_id: parent.merchant_id,
-    title: parsed.data.reward_title,
-    description: parsed.data.reward_description || null,
-    discount_type: parsed.data.reward_discount_type,
-    discount_value: parsed.data.reward_discount_value ?? null,
-    max_redemptions: parsed.data.reward_max_redemptions ?? null,
-    expires_at: parsed.data.reward_expires_at || null,
-    qr_code_value: rewardQR,
-  });
-
-  if (rwErr) return { error: { _form: [rwErr.message] } };
+  const { error: rwErr } = await supabase.from("rewards").insert({ ...prize, challenge_id: ch.id });
+  // With a browser-made id, a second try may have saved the prize already.
+  if (rwErr && !(rwErr.code === "23505" && newId)) return { error: { _form: [rwErr.message] } };
   await recordActAsChange(gate.scope, {
     action: "addChildChallenge",
     entityType: "challenge",
@@ -772,13 +867,13 @@ export async function updateChildChallenge(
     .select("id, merchant_id, travel_challenge_id")
     .eq("id", childId)
     .maybeSingle();
-  if (!existing) return { error: { _form: ["Challenge not found"] } };
+  if (!existing) return { error: { _form: ["Place not found"] } };
 
   if (gate.scopeId && existing.merchant_id !== gate.scopeId) {
-    return { error: { _form: ["You don't own this challenge"] } };
+    return { error: { _form: ["This place is not in one of your quests."] } };
   }
   if (!existing.travel_challenge_id) {
-    return { error: { _form: ["Challenge is not part of a travel-challenge set"] } };
+    return { error: { _form: ["This place is not part of a quest."] } };
   }
 
   const { error: chErr } = await supabase
@@ -952,7 +1047,8 @@ export async function listDeletedTravelChallenges() {
     .eq("status", "deleted")
     .order("deleted_at", { ascending: false });
   if (scopeId) query.eq("merchant_id", scopeId);
-  const { data } = await query;
+  const { data, error } = await query;
+  if (error) throw new Error(`listDeletedTravelChallenges: ${error.message}`);
   return data ?? [];
 }
 
@@ -1203,11 +1299,42 @@ export async function removeChildChallenge(childId: string) {
   // id sent by the client would have been removed.
   // Capture before destroying, so the audit says WHAT was removed rather
   // than just that something was.
-  const { data: doomed } = await supabase
+  const notFound = "Place not found, or you don't have permission to remove it.";
+  const { data: doomed, error: lookupError } = await supabase
     .from("challenges")
-    .select("id, merchant_id, title, travel_challenge_id")
+    .select("id, merchant_id, title, status, travel_challenge_id")
     .eq("id", childId)
     .maybeSingle();
+  if (lookupError) return { error: lookupError.message };
+  if (!doomed || (gate.scopeId && doomed.merchant_id !== gate.scopeId)) {
+    return { error: notFound };
+  }
+
+  // A live quest must keep enough stops for the dice board. Only stops that
+  // travelers can see count: a leftover draft stop may always be removed.
+  if (doomed.travel_challenge_id && VISIBLE_STATUSES.includes(doomed.status as string)) {
+    const { data: quest, error: questError } = await supabase
+      .from("travel_challenges")
+      .select("status")
+      .eq("id", doomed.travel_challenge_id)
+      .maybeSingle();
+    if (questError) return { error: questError.message };
+    if (!quest) return { error: "Quest not found" };
+    if (VISIBLE_STATUSES.includes(quest.status as string)) {
+      const { count: remaining, error: countError } = await supabase
+        .from("challenges")
+        .select("id", { count: "exact", head: true })
+        .eq("travel_challenge_id", doomed.travel_challenge_id)
+        .neq("id", childId)
+        .in("status", VISIBLE_STATUSES);
+      if (countError) return { error: countError.message };
+      if ((remaining ?? 0) < TRAVEL_CHALLENGE_STOP_COUNT) {
+        return {
+          error: `This quest is on, so it must keep ${TRAVEL_CHALLENGE_STOP_COUNT} places. To use another place, tap Change.`,
+        };
+      }
+    }
+  }
 
   const query = supabase
     .from("challenges")
@@ -1217,13 +1344,13 @@ export async function removeChildChallenge(childId: string) {
   const { data: removed, error } = await query.select("id");
   if (error) return { error: error.message };
   if (!removed || removed.length === 0) {
-    return { error: "Stop not found, or you don't have permission to remove it." };
+    return { error: notFound };
   }
   await recordActAsChange(gate.scope, {
     action: "removeChildChallenge",
     entityType: "challenge",
     entityId: childId,
-    before: doomed ?? undefined,
+    before: doomed,
   });
   return { success: true };
 }
@@ -1276,7 +1403,9 @@ export async function cloneTemplateIntoTravelChallenge(
     reward_title: string;
     reward_discount_type: "percentage" | "fixed" | "freebie";
     reward_discount_value?: number;
-  }
+  },
+  // See addChildChallenge.
+  newId?: string
 ) {
   const supabase = await createClient();
   const { data: template } = await supabase
@@ -1313,7 +1442,7 @@ export async function cloneTemplateIntoTravelChallenge(
     reward_discount_value: overrides.reward_discount_value,
   };
 
-  const result = await addChildChallenge(travelChallengeId, input);
+  const result = await addChildChallenge(travelChallengeId, input, false, newId);
   if ("error" in result) return result;
 
   if (result.success) {

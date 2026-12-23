@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { stopActAs } from "@/lib/actions/actAs";
+import { clearAllDrafts } from "@/components/dashboard/merchant-ui";
 import { Button } from "@/components/ui/button";
 import { ShieldAlert } from "lucide-react";
 
@@ -66,6 +67,7 @@ export function ActAsBanner({
         onClick={() =>
           start(async () => {
             await stopActAs();
+            clearAllDrafts();
             router.refresh();
           })
         }

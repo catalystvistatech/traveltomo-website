@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { AlertTriangle } from "lucide-react";
 
@@ -13,10 +14,11 @@ import { AlertTriangle } from "lucide-react";
  */
 export default function DashboardError({
   error,
-  reset,
+  unstable_retry: retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  /** Loads the page again. `reset` only redraws it with the same failure. */
+  unstable_retry: () => void;
 }) {
   useEffect(() => {
     // Surface to the browser console so devs can see something even in
@@ -35,32 +37,44 @@ export default function DashboardError({
           </div>
           <div className="space-y-1">
             <h2 className="text-lg font-semibold text-white">
-              Something went wrong on this page
+              This page did not open.
             </h2>
             <p className="text-sm text-zinc-400">
-              We hit an unexpected error while loading. Try again - if it
-              keeps happening, send us the reference below.
+              Please try again. If it still does not open, ask us for help
+              {error.digest ? " and send us the code below" : ""}.
             </p>
           </div>
           {error.digest && (
             <p className="font-mono text-xs text-zinc-500">
-              ref: {error.digest}
+              Code: {error.digest}
             </p>
           )}
-          <div className="flex justify-center gap-2 pt-2">
+          {/* Standard buttons: merchant-ui.css enlarges them for shop owners only. */}
+          <div className="flex flex-wrap justify-center gap-2 pt-2">
             <Button
-              onClick={reset}
+              onClick={retry}
               className="bg-red-600 hover:bg-red-700 text-white"
             >
               Try again
             </Button>
+            {/* A full page load, so a broken page state is not carried over. */}
             <Button
               variant="outline"
               onClick={() => (window.location.href = "/admin")}
               className="border-zinc-700 text-zinc-300 hover:bg-zinc-800"
             >
-              Back to dashboard
+              Go to Home
             </Button>
+            <Link
+              href="/help"
+              data-slot="button"
+              className={buttonVariants({
+                variant: "outline",
+                className: "border-zinc-700 text-zinc-300 hover:bg-zinc-800",
+              })}
+            >
+              Get help
+            </Link>
           </div>
         </CardContent>
       </Card>

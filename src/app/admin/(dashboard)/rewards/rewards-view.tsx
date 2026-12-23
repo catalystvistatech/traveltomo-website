@@ -84,10 +84,10 @@ export function RewardsView({ initialLibrary, initialLinked }: Props) {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white">Rewards</h1>
+          <h1 className="text-2xl font-bold text-white"><span className="for-staff">Rewards</span><span className="for-shop">Saved prizes</span></h1>
           <p className="text-zinc-400 mt-1">
-            Your reusable reward library. Pick from these when setting the
-            big reward on a quest.
+            Prizes you can use again. Choose one when you set the big prize on
+            a quest.
           </p>
         </div>
         <Button

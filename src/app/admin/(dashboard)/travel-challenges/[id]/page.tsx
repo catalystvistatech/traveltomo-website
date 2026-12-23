@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, use as unwrap } from "react";
+import { useEffect, useRef, useState, use as unwrap } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { ArrowLeft, Loader2, MapPin, Pencil, Search, Trash2 } from "lucide-react";
+import { APIProvider, Map, Marker, useMap } from "@vis.gl/react-google-maps";
 import {
   getTravelChallenge,
   addChildChallenge,
@@ -16,102 +19,76 @@ import {
   cloneTemplateIntoTravelChallenge,
   listMerchantBusinesses,
   listMerchantLibraryRewards,
-  uploadTravelChallengeCover,
 } from "@/lib/actions/travelChallenges";
 import { listPublishedTemplates } from "@/lib/actions/templates";
-import { getBusiness } from "@/lib/actions/business";
-type BusinessOption = { id: string; name: string; verification_status: string };
+import { establishmentTypeFromCategory } from "@/lib/establishment";
+import type { PlacePrediction } from "@/components/business-location-picker";
+import { PageSkeleton } from "@/components/dashboard/page-skeleton";
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+  Field,
+  FieldError,
+  MoreOptions,
+  NO_CONNECTION,
+  maybeSaved,
+  Notice,
+  PrimaryButton,
+  PrimaryLink,
+  SecondaryButton,
+  SecondaryLink,
+  tryAction,
+} from "@/components/dashboard/merchant-ui";
+import { QuestAppPreview } from "@/components/quest-app-card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
-import { toast } from "sonner";
+import { manilaToday } from "@/lib/quest-window";
 import {
   ESTABLISHMENT_LABELS,
   ESTABLISHMENT_TYPES,
   TRAVEL_CHALLENGE_STOP_COUNT,
-  type EstablishmentType,
 } from "@/lib/validations/marketplace";
-import { ArrowLeft, Plus, Trash2, FileStack, Send, Search, MapPin, Loader2, Pencil, X, ImagePlus } from "lucide-react";
-import { PageSkeleton } from "@/components/dashboard/page-skeleton";
-import { manilaToday, QUEST_END_RULE_MESSAGE, questState } from "@/lib/quest-window";
-import { QuestAppPreview } from "@/components/quest-app-card";
-import type { PlacePrediction } from "@/components/business-location-picker";
-import { APIProvider, Map, Marker, useMap } from "@vis.gl/react-google-maps";
+import {
+  bottomError,
+  describeQuest,
+  FormHeading,
+  inThirtyDays,
+  INPUT,
+  isWholeNumber,
+  LONG_TOAST,
+  longDate,
+  plural,
+  PrizeKind,
+  QuestForm,
+  questValues,
+  readErrors,
+  SELECT,
+  StatusPill,
+  useAsk,
+  useFocusFirstError,
+  type FormErrors,
+  type PrizeType,
+  type Rec,
+  type SavedPrize,
+} from "../quest-card";
+import { wordsForNewPlace } from "./place-words";
 
+const LIST = "/admin/travel-challenges";
 const MAPS_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_KEY ?? "";
 
-// Imperatively pans / zooms the map when its target changes (e.g. on search
-// or map click). Kept inside <APIProvider> via useMap() so it can drive the
-// map without forcing it into controlled mode -- this is what lets the user
-// freely drag and pan the map without it snapping back on every re-render.
-function MapPanController({
-  target,
-  zoom,
-}: {
-  target: { lat: number; lng: number };
-  zoom: number;
-}) {
-  const map = useMap();
-  const lastRef = useRef<{ lat: number; lng: number; zoom: number } | null>(null);
-  useEffect(() => {
-    if (!map) return;
-    const last = lastRef.current;
-    if (!last || last.lat !== target.lat || last.lng !== target.lng) {
-      map.panTo(target);
-    }
-    if (!last || last.zoom !== zoom) {
-      map.setZoom(zoom);
-    }
-    lastRef.current = { lat: target.lat, lng: target.lng, zoom };
-  }, [map, target.lat, target.lng, zoom]);
-  return null;
+type LatLng = { lat: number; lng: number };
+const ANGELES_CITY: LatLng = { lat: 15.1449, lng: 120.5887 };
+
+function loadQuest(id: string) {
+  return tryAction(async () => ({ quest: (await getTravelChallenge(id)) as Rec | null }));
 }
 
-type TravelChallenge = NonNullable<
-  Awaited<ReturnType<typeof getTravelChallenge>>
->;
-type Template = Awaited<ReturnType<typeof listPublishedTemplates>>[number];
+/** Travelers can see a place only in these statuses (see challenge-progress.ts). */
+function isVisible(place: Rec) {
+  return place.status === "live" || place.status === "approved";
+}
 
-const emptyChild = {
-  title: "",
-  description: "",
-  instructions: "",
-  type: "checkin" as "checkin" | "photo" | "qr" | "quiz",
-  verification_type: "photo_upload" as
-    | "gps"
-    | "qr_scan"
-    | "photo_upload"
-    | "quiz_answer",
-  establishment_type: undefined as EstablishmentType | undefined,
-  xp_reward: 50,
-  radius_meters: 50,
-  duration_minutes: "30",
-  latitude: "",
-  longitude: "",
-  time_of_day_start: "",
-  time_of_day_end: "",
-  days_of_week: [1, 2, 3, 4, 5, 6, 7],
-  max_completions: "",
-  reward_title: "",
-  reward_description: "",
-  reward_discount_type: "freebie" as "percentage" | "fixed" | "freebie",
-  reward_discount_value: "",
-};
+function firstPrize(place: Rec): Rec | null {
+  return ((place.rewards as Rec[] | null) ?? [])[0] ?? null;
+}
 
 export default function TravelChallengeDetailPage({
   params,
@@ -120,1300 +97,1013 @@ export default function TravelChallengeDetailPage({
 }) {
   const { id } = unwrap(params);
   const router = useRouter();
-  const [tc, setTc] = useState<TravelChallenge | null>(null);
-  const [showChild, setShowChild] = useState(false);
-  /// When non-null the child form is editing an existing challenge
-  /// (the value is that challenge's id). When null it's a fresh add.
-  const [editingChildId, setEditingChildId] = useState<string | null>(null);
-  const [showTemplates, setShowTemplates] = useState(false);
-  const [templates, setTemplates] = useState<Template[]>([]);
-  const [biz, setBiz] = useState<Record<string, unknown> | null>(null);
-  const [child, setChild] = useState({ ...emptyChild });
-  const [saving, setSaving] = useState(false);
-  const [showEdit, setShowEdit] = useState(false);
-  const [editSaving, setEditSaving] = useState(false);
-  const [editUploading, setEditUploading] = useState(false);
-  const [editCoverPreview, setEditCoverPreview] = useState<string | null>(null);
-  const [businesses, setBusinesses] = useState<BusinessOption[]>([]);
-  const [libraryRewards, setLibraryRewards] = useState<
-    {
-      id: string;
-      title: string;
-      description: string | null;
-      discount_type: "percentage" | "fixed" | "freebie";
-      discount_value: number | null;
-    }[]
-  >([]);
-  const [editForm, setEditForm] = useState({
-    title: "",
-    description: "",
-    cover_url: "",
-    business_id: "",
-    completion_mode: "all" as "any" | "all",
-    date_range_start: "",
-    date_range_end: "",
-    max_total_completions: "",
-    big_reward_source: "custom" as "library" | "custom",
-    big_reward_reward_id: "",
-    big_reward_save_to_library: false,
-    big_reward_title: "",
-    big_reward_description: "",
-    big_reward_discount_type: "" as "" | "percentage" | "fixed" | "freebie",
-    big_reward_discount_value: "",
-  });
-
-  // --- Places search state (must be before any early return) ---
-  const [placeQuery, setPlaceQuery] = useState("");
-  const [placePredictions, setPlacePredictions] = useState<PlacePrediction[]>([]);
-  const [placeSearching, setPlaceSearching] = useState(false);
-  const [showPlaceResults, setShowPlaceResults] = useState(false);
-  const placeQueryRef = useRef(0);
-  const placeContainerRef = useRef<HTMLDivElement>(null);
-
-  // Map view target -- only updated when we explicitly want the map to recenter
-  // (search selection, map click, biz defaults). Marker drag does NOT update
-  // this so the user keeps control of the camera.
-  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({
-    lat: 15.1449,
-    lng: 120.5887, // Angeles City default
-  });
-
-  async function reload() {
-    setTc((await getTravelChallenge(id)) as TravelChallenge);
-  }
+  const [loaded, setLoaded] = useState<{ quest: Rec | null } | { error: string } | null>(null);
+  const [shops, setShops] = useState<Awaited<ReturnType<typeof listMerchantBusinesses>>>([]);
+  const [savedPrizes, setSavedPrizes] = useState<SavedPrize[]>([]);
+  const [ideas, setIdeas] = useState<Rec[]>([]);
+  // A form replaces the page while it is open, so it is always where the owner looks.
+  const [form, setForm] = useState<"quest" | { place: Rec | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [shopError, setShopError] = useState<string>();
+  const { ask, dialog } = useAsk();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const leftForm = useRef(false);
+  // One id for each idea being added, so trying again cannot add it twice.
+  const ideaIds = useRef<Record<string, string | undefined>>({});
 
   useEffect(() => {
-    reload();
-    listPublishedTemplates().then(setTemplates);
-    getBusiness().then((b) => {
-      setBiz(b as Record<string, unknown> | null);
-      const bizRec = b as Record<string, unknown> | null;
-      if (bizRec?.latitude != null && bizRec?.longitude != null) {
-        setMapCenter({
-          lat: Number(bizRec.latitude),
-          lng: Number(bizRec.longitude),
-        });
-      }
+    let open = true;
+    loadQuest(id).then((r) => {
+      if (open) setLoaded(r);
     });
-    listMerchantBusinesses().then(setBusinesses);
-    listMerchantLibraryRewards().then(setLibraryRewards);
+    // The page works without these, so a failed load only hides the extra choices.
+    const ignore = () => {};
+    listPublishedTemplates().then((r) => open && setIdeas(r as Rec[]), ignore);
+    listMerchantBusinesses().then((r) => open && setShops(r), ignore);
+    listMerchantLibraryRewards().then((r) => open && setSavedPrizes(r), ignore);
+    return () => {
+      open = false;
+    };
   }, [id]);
 
+  // Back at the page after a form: start at the top, where the next step is.
   useEffect(() => {
-    const trimmed = placeQuery.trim();
-    const reqId = ++placeQueryRef.current;
-    if (trimmed.length < 2) {
-      queueMicrotask(() => {
-        if (reqId !== placeQueryRef.current) return;
-        setPlacePredictions([]);
-      });
-      return;
-    }
-    const timeout = setTimeout(async () => {
-      setPlaceSearching(true);
-      try {
-        const params = new URLSearchParams({ q: trimmed });
-        if (biz?.latitude != null && biz?.longitude != null) {
-          params.set("lat", String(biz.latitude));
-          params.set("lng", String(biz.longitude));
-        }
-        const res = await fetch(`/v1/places/autocomplete?${params.toString()}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = (await res.json()) as { data?: PlacePrediction[] };
-        if (reqId !== placeQueryRef.current) return;
-        setPlacePredictions(json.data ?? []);
-        setShowPlaceResults(true);
-      } catch {
-        if (reqId !== placeQueryRef.current) return;
-        setPlacePredictions([]);
-      } finally {
-        if (reqId === placeQueryRef.current) setPlaceSearching(false);
-      }
-    }, 300);
-    return () => clearTimeout(timeout);
-  }, [placeQuery, biz]);
+    if (form || !leftForm.current) return;
+    leftForm.current = false;
+    window.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+  }, [form]);
 
-  useEffect(() => {
-    function handleOutside(e: MouseEvent) {
-      if (placeContainerRef.current && !placeContainerRef.current.contains(e.target as Node))
-        setShowPlaceResults(false);
-    }
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, []);
-
-  const handleSelectPlace = useCallback(
-    (p: PlacePrediction) => {
-      setChild((c) => ({
-        ...c,
-        title: c.title || p.name,
-        latitude: String(p.lat),
-        longitude: String(p.lng),
-      }));
-      setMapCenter({ lat: p.lat, lng: p.lng });
-      setPlaceQuery("");
-      setShowPlaceResults(false);
-      setPlacePredictions([]);
-    },
-    []
-  );
-
-  function formatActionError(err: Record<string, unknown>): string {
-    if ("_form" in err) return (err._form as string[])[0];
-    const messages = Object.values(err).flatMap((v) => v as string[]);
-    return messages[0] ?? "Please check your inputs and try again.";
+  function openForm(next: "quest" | { place: Rec | null }) {
+    setError(undefined);
+    setForm(next);
   }
 
-  if (!tc) return <PageSkeleton variant="list" />;
-
-  const rec = tc as Record<string, unknown>;
-  const children =
-    ((rec.challenges as Record<string, unknown>[]) ?? []) ?? [];
-  const status = ((rec.status as string | null) ?? "draft");
-  const atStopLimit = children.length >= TRAVEL_CHALLENGE_STOP_COUNT;
-  const canPublish = children.length >= TRAVEL_CHALLENGE_STOP_COUNT;
-  const stopsUntilPublish = Math.max(
-    0,
-    TRAVEL_CHALLENGE_STOP_COUNT - children.length
-  );
-
-  function setDefaultsFromBiz() {
-    if (biz) {
-      setChild((c) => ({
-        ...c,
-        latitude: String(biz.latitude ?? ""),
-        longitude: String(biz.longitude ?? ""),
-      }));
-      if (biz.latitude != null && biz.longitude != null) {
-        setMapCenter({
-          lat: Number(biz.latitude),
-          lng: Number(biz.longitude),
-        });
-      }
-    }
+  function closeForm() {
+    leftForm.current = true;
+    setForm(null);
   }
 
-  const hasPin =
-    child.latitude !== "" &&
-    child.longitude !== "" &&
-    Number.isFinite(parseFloat(child.latitude)) &&
-    Number.isFinite(parseFloat(child.longitude));
+  /**
+   * Loads the quest again without hiding the page. If that fails, the page says
+   * so: a form filled with old answers would undo what was just saved.
+   */
+  async function reload() {
+    const r = await loadQuest(id);
+    // The list on the page is right again, so the next idea is a new place.
+    if (!("error" in r)) ideaIds.current = {};
+    setLoaded(r);
+  }
 
-  async function handleAddChild(asDraft = false) {
-    setSaving(true);
-    const isGps = child.verification_type === "gps";
-    const payload = {
-      ...child,
-      latitude: parseFloat(child.latitude),
-      longitude: parseFloat(child.longitude),
-      duration_minutes: isGps && child.duration_minutes
-        ? parseInt(child.duration_minutes)
-        : undefined,
-      max_completions: child.max_completions
-        ? parseInt(child.max_completions)
-        : undefined,
-      reward_discount_value: child.reward_discount_value
-        ? parseFloat(child.reward_discount_value)
-        : undefined,
-    };
-    const r = editingChildId
-      ? await updateChildChallenge(editingChildId, payload)
-      : await addChildChallenge(id, payload, asDraft);
-    setSaving(false);
-    if ("error" in r) {
-      toast.error(formatActionError(r.error as Record<string, unknown>));
-      return;
-    }
-    toast.success(
-      editingChildId
-        ? "Challenge updated"
-        : asDraft
-          ? "Stop saved as draft"
-          : "Challenge added"
+  if (!loaded) return <PageSkeleton variant="list" />;
+
+  if ("error" in loaded || !loaded.quest) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-4">
+        <Notice tone="error">
+          {"error" in loaded ? loaded.error : "We could not open this quest. Please try again."}
+        </Notice>
+        <PrimaryButton
+          onClick={() => {
+            setLoaded(null);
+            loadQuest(id).then(setLoaded);
+          }}
+        >
+          Try again
+        </PrimaryButton>
+        <SecondaryLink href={LIST}>Back to Quests</SecondaryLink>
+      </div>
     );
-    setShowChild(false);
-    setEditingChildId(null);
-    setChild({ ...emptyChild });
-    await reload();
   }
 
-  /// Open the child form in edit mode, prefilled from an existing
-  /// row. We coerce nullable / numeric fields back into the string
-  /// shape the form uses so the inputs render cleanly.
-  function handleEditChild(rec: Record<string, unknown>) {
-    const reward = ((rec.rewards as Record<string, unknown>[] | null) ?? [])[0] ?? null;
-    setChild({
-      title: (rec.title as string) ?? "",
-      description: (rec.description as string) ?? "",
-      instructions: (rec.instructions as string) ?? "",
-      type: ((rec.type as string) ?? "checkin") as typeof emptyChild.type,
-      verification_type: ((rec.verification_type as string) ?? "gps") as typeof emptyChild.verification_type,
-      establishment_type: (rec.establishment_type as EstablishmentType | undefined) ?? undefined,
-      xp_reward: typeof rec.xp_reward === "number" ? (rec.xp_reward as number) : 50,
-      radius_meters: typeof rec.radius_meters === "number" ? (rec.radius_meters as number) : 50,
-      duration_minutes:
-        rec.duration_minutes != null ? String(rec.duration_minutes) : "30",
-      latitude: rec.latitude != null ? String(rec.latitude) : "",
-      longitude: rec.longitude != null ? String(rec.longitude) : "",
-      time_of_day_start: (rec.time_of_day_start as string) ?? "",
-      time_of_day_end: (rec.time_of_day_end as string) ?? "",
-      days_of_week: Array.isArray(rec.days_of_week)
-        ? (rec.days_of_week as number[])
-        : [1, 2, 3, 4, 5, 6, 7],
-      max_completions:
-        rec.max_completions != null ? String(rec.max_completions) : "",
-      reward_title: (reward?.title as string) ?? "",
-      reward_description: (reward?.description as string) ?? "",
-      reward_discount_type: ((reward?.discount_type as string) ?? "freebie") as typeof emptyChild.reward_discount_type,
-      reward_discount_value:
-        reward?.discount_value != null ? String(reward.discount_value) : "",
-    });
-    if (rec.latitude != null && rec.longitude != null) {
-      setMapCenter({
-        lat: Number(rec.latitude),
-        lng: Number(rec.longitude),
-      });
-    }
-    setEditingChildId((rec.id as string) ?? null);
-    setShowChild(true);
-    setShowTemplates(false);
+  const quest = loaded.quest;
+  const title = (quest.title as string | null) ?? "";
+  const places = (quest.challenges as Rec[] | null) ?? [];
+  const isOn = quest.status === "live" || quest.status === "approved";
+  const visible = places.filter(isVisible).length;
+  const { label, color, line, next, missing } = describeQuest(quest, {
+    places: places.length,
+    hidden: places.length - visible,
+  });
+  const cap = quest.max_total_completions as number | null;
+  const bigPrize = (quest.big_reward_title as string | null)?.trim();
+  // An old quest may have no shop. With only one shop, it can only be that one.
+  const shop = (quest.business ?? (shops.length === 1 ? shops[0] : null)) as Rec | null;
+  const shopName = (shop?.name as string | null) ?? "";
+  const shopId = (quest.business_id as string | null) ?? "";
+  const shopPin = pinOf(shop);
+
+  if (form === "quest") {
+    return (
+      <div className="mx-auto max-w-2xl space-y-6">
+        <FormHeading>Change quest details</FormHeading>
+        <QuestForm
+          initial={questValues(quest)}
+          savedPrizes={savedPrizes}
+          saveLabel="Save"
+          onCancel={closeForm}
+          onSave={async (payload) => {
+            const r = await updateTravelChallenge(id, payload);
+            if ("error" in r) return { error: r.error };
+            await reload();
+            closeForm();
+            toast.success("Saved.", LONG_TOAST);
+            // A new prize may have been kept.
+            listMerchantLibraryRewards().then(setSavedPrizes, () => {});
+            return { success: true };
+          }}
+        />
+      </div>
+    );
   }
 
-  async function handleRemove(childId: string) {
-    if (!confirm("Delete this challenge?")) return;
-    const r = await removeChildChallenge(childId);
-    if ("error" in r) toast.error(r.error as string);
+  if (form) {
+    return (
+      <PlaceForm
+        questId={id}
+        place={form.place}
+        shopName={shopName}
+        shopPin={shopPin}
+        onCancel={(lostReply) => {
+          closeForm();
+          if (lostReply) reload();
+        }}
+        onSaved={async () => {
+          await reload();
+          closeForm();
+          toast.success(form.place ? "Saved." : "Place added.", LONG_TOAST);
+        }}
+      />
+    );
+  }
+
+  async function publish(done: string) {
+    setBusy(true);
+    setError(undefined);
+    const r = await tryAction(() => submitTravelChallengeForReview(id));
+    if ("error" in r) setError(r.error);
     else {
-      toast.success("Removed");
-      // If the deleted challenge was being edited, exit edit mode.
-      if (editingChildId === childId) {
-        setEditingChildId(null);
-        setShowChild(false);
-        setChild({ ...emptyChild });
-      }
+      toast.success(done, LONG_TOAST);
       await reload();
     }
+    setBusy(false);
   }
 
-  async function handleSubmit() {
-    const r = await submitTravelChallengeForReview(id);
-    if ("error" in r) toast.error(r.error as string);
+  function askToRemove(place: Rec) {
+    ask({
+      title: "Remove this place?",
+      description: `"${place.title as string}" will be gone from this quest. You cannot get it back.`,
+      confirmLabel: "Yes, remove it",
+      run: async () => {
+        const r = await removeChildChallenge(place.id as string);
+        if ("error" in r) return r.error;
+        await reload();
+        toast.success("Place removed.", LONG_TOAST);
+      },
+    });
+  }
+
+  function askToTrash() {
+    ask({
+      title: "Move this quest to the Trash?",
+      description: `Travelers will not see "${title}" anymore. You can put it back within 30 days, from the Quests page.`,
+      confirmLabel: "Yes, move to Trash",
+      run: async () => {
+        const r = await deleteTravelChallenge(id);
+        if ("error" in r) return r.error;
+        toast.success("The quest is in the Trash.", LONG_TOAST);
+        router.push(LIST);
+      },
+    });
+  }
+
+  function askToAddIdea(idea: Rec) {
+    const prize = `${idea.title as string} reward`;
+    ask({
+      title: "Add this idea to your quest?",
+      description: `It will be at ${shopName || "your shop"}. The prize will be "${prize}", 10% off. You can change it after.${
+        isOn ? " Travelers will see it right away." : ""
+      }`,
+      confirmLabel: "Yes, add it",
+      run: async () => {
+        if (!shop) return "Please choose which shop this quest is for first. It is in More options.";
+        if (!shopPin) return "Please show us where your shop is first. Open My shop in the menu.";
+        const ideaId = idea.id as string;
+        const newId = (ideaIds.current[ideaId] ??= crypto.randomUUID?.());
+        const r = await cloneTemplateIntoTravelChallenge(
+          id,
+          ideaId,
+          {
+            latitude: shopPin.lat,
+            longitude: shopPin.lng,
+            reward_title: prize,
+            reward_discount_type: "percentage",
+            reward_discount_value: 10,
+          },
+          newId
+        );
+        if ("error" in r) return Object.values(readErrors(r.error))[0];
+        await reload();
+        toast.success("Place added. Tap Change to edit it.", LONG_TOAST);
+      },
+    });
+  }
+
+  async function changeShop(value: string) {
+    setBusy(true);
+    setShopError(undefined);
+    const r = await tryAction(() => setTravelChallengeBusiness(id, value || null));
+    if ("error" in r) setShopError(r.error);
     else {
-      toast.success("Quest is now live!");
       await reload();
+      toast.success("Shop changed.", LONG_TOAST);
     }
-  }
-
-  function handleOpenEdit() {
-    const r = tc as Record<string, unknown>;
-    setEditForm({
-      title: (r.title as string) ?? "",
-      description: (r.description as string) ?? "",
-      cover_url: (r.cover_url as string) ?? "",
-      business_id: (r.business_id as string) ?? "",
-      // Every quest requires all stops; keep the column in step with that.
-      completion_mode: "all" as "any" | "all",
-      date_range_start: (r.date_range_start as string) ?? "",
-      date_range_end: (r.date_range_end as string) ?? "",
-      max_total_completions: r.max_total_completions != null ? String(r.max_total_completions) : "",
-      // Open in "custom" mode by default so the existing values show in
-      // the editable fields. The user can flip to "library" to swap in
-      // a saved reward.
-      big_reward_source: "custom",
-      big_reward_reward_id: "",
-      big_reward_save_to_library: false,
-      big_reward_title: (r.big_reward_title as string) ?? "",
-      big_reward_description: (r.big_reward_description as string) ?? "",
-      big_reward_discount_type: ((r.big_reward_discount_type as string) ?? "") as typeof editForm.big_reward_discount_type,
-      big_reward_discount_value: r.big_reward_discount_value != null ? String(r.big_reward_discount_value) : "",
-    });
-    setEditCoverPreview(null);
-    setShowEdit(true);
-  }
-
-  async function handleEditCoverUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setEditUploading(true);
-    const fd = new FormData();
-    fd.append("file", file);
-    const r = await uploadTravelChallengeCover(fd);
-    setEditUploading(false);
-    if ("error" in r) {
-      toast.error(r.error as string);
-      return;
-    }
-    const url = (r as { url: string }).url;
-    setEditForm((f) => ({ ...f, cover_url: url }));
-    setEditCoverPreview(URL.createObjectURL(file));
-  }
-
-  async function handleSaveEdit() {
-    setEditSaving(true);
-    const payload = {
-      ...editForm,
-      max_total_completions: editForm.max_total_completions ? parseInt(editForm.max_total_completions) : undefined,
-      big_reward_discount_value: editForm.big_reward_discount_value ? parseFloat(editForm.big_reward_discount_value) : undefined,
-      big_reward_discount_type: editForm.big_reward_discount_type || undefined,
-      big_reward_reward_id: editForm.big_reward_reward_id || undefined,
-    };
-    const r = await updateTravelChallenge(id, payload);
-    setEditSaving(false);
-    if ("error" in r) {
-      toast.error(formatActionError(r.error as Record<string, unknown>));
-      return;
-    }
-    toast.success("Quest updated");
-    setShowEdit(false);
-    setEditCoverPreview(null);
-    await reload();
-    // Refresh library list in case the user opted to save a new reward.
-    listMerchantLibraryRewards().then(setLibraryRewards);
-  }
-
-  async function handleDeleteTC() {
-    if (!confirm(`Move "${(tc as Record<string, unknown>).title}" to Trash? You can restore it from the Quests page within 30 days.`)) return;
-    const r = await deleteTravelChallenge(id);
-    if ("error" in r) { toast.error(r.error as string); return; }
-    toast.success("Quest deleted");
-    router.push("/admin/travel-challenges");
-  }
-
-  async function handleClone(templateId: string) {
-    if (!biz || biz.latitude == null || biz.longitude == null) {
-      toast.error("Set business latitude/longitude first");
-      return;
-    }
-    const t = templates.find((x) => (x as Record<string, unknown>).id === templateId);
-    if (!t) return;
-    const rec = t as Record<string, unknown>;
-    const r = await cloneTemplateIntoTravelChallenge(id, templateId, {
-      latitude: biz.latitude as number,
-      longitude: biz.longitude as number,
-      reward_title: `${rec.title as string} reward`,
-      reward_discount_type: "percentage",
-      reward_discount_value: 10,
-    });
-    if ("error" in r) {
-      toast.error(formatActionError(r.error as Record<string, unknown>));
-      return;
-    }
-    toast.success("Template added — edit the stop as needed");
-    await reload();
+    setBusy(false);
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <Link
-          href="/admin/travel-challenges"
-          className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-white"
+    <div className="mx-auto max-w-2xl space-y-6">
+      <Link
+        href={LIST}
+        className="inline-flex min-h-12 items-center gap-2 text-base text-zinc-200 underline underline-offset-4 hover:text-white"
+      >
+        <ArrowLeft className="size-5" aria-hidden /> Back to Quests
+      </Link>
+
+      <header className="space-y-3">
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-2xl leading-tight font-bold break-words text-white outline-none sm:text-3xl"
         >
-          <ArrowLeft className="h-4 w-4" /> Back
-        </Link>
+          {title}
+        </h1>
+        <StatusPill label={label} color={color} />
+        <p className="text-lg text-zinc-100">{line}</p>
+        {cap != null && (
+          <p className="text-base text-zinc-300">
+            {(quest.current_total_completions as number | null) ?? 0} of {plural(cap, "winner")} so far.
+          </p>
+        )}
+      </header>
+
+      <div className="space-y-3">
+        {next === "places" && (
+          <PrimaryButton onClick={() => openForm({ place: null })}>Add a place</PrimaryButton>
+        )}
+        {next === "dates" && (
+          <PrimaryButton onClick={() => openForm("quest")}>Choose the last day</PrimaryButton>
+        )}
+        {next === "start" && (
+          <PrimaryButton pending={busy} onClick={() => publish("Your quest is on.")}>
+            Start my quest
+          </PrimaryButton>
+        )}
+        {next === "show" && (
+          <PrimaryButton pending={busy} onClick={() => publish("Travelers can now see every place.")}>
+            Show every place to travelers
+          </PrimaryButton>
+        )}
+        {next === "winners" && (
+          <>
+            <p className="text-base text-zinc-300">
+              To run it again, open More options in the next page and raise the number of winners.
+            </p>
+            <PrimaryButton onClick={() => openForm("quest")}>Allow more winners</PrimaryButton>
+          </>
+        )}
+        {next === "again" && <RunAgain id={id} onRenewed={reload} />}
+        {next === "visits" && <PrimaryLink href="/admin/completions">Check visits</PrimaryLink>}
+        <FieldError>{error}</FieldError>
       </div>
 
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-white">
-              {rec.title as string}
-            </h1>
-            <Badge
-              variant="outline"
-              className="border-zinc-700 text-zinc-300 uppercase text-[10px]"
-            >
-              {status.replace("_", " ")}
-            </Badge>
-          </div>
-          <p className="text-zinc-400 mt-1">
-            {(rec.description as string) ?? "--"}
+      {!quest.cover_url && (
+        <Notice tone="warning" title="This quest has no photo.">
+          <p>More travelers open a quest that has a photo.</p>
+          <SecondaryButton className="mt-3" onClick={() => openForm("quest")}>
+            Add a photo
+          </SecondaryButton>
+        </Notice>
+      )}
+
+      <section className="space-y-4">
+        <div className="space-y-1">
+          <h2 className="text-xl font-bold text-white">
+            Places ({places.length} of {TRAVEL_CHALLENGE_STOP_COUNT})
+          </h2>
+          <p className="text-base text-zinc-300">
+            {isOn && missing === 0
+              ? `This quest is on, so it must keep ${TRAVEL_CHALLENGE_STOP_COUNT} places. To use another place, tap Change.`
+              : "Travelers get a small prize for each place."}
           </p>
-          <p className="text-xs text-zinc-500 mt-2">
-            Each stop gives its own reward; finishing every stop unlocks the big reward.
-            {rec.date_range_start || rec.date_range_end
-              ? ` · Runs ${(rec.date_range_start as string | null) ?? "now"} – ${(rec.date_range_end as string | null) ?? "no end date"}`
-              : ""}
-            {rec.max_total_completions != null
-              ? ` · ${(rec.current_total_completions as number | null) ?? 0} of ${rec.max_total_completions as number} winners`
-              : ""}
+          {bigPrize && <p className="text-base text-zinc-300">Big prize for visiting all: {bigPrize}</p>}
+        </div>
+        {places.length > 0 && (
+          <ol className="space-y-3">
+            {places.map((place, i) => {
+              const prize = firstPrize(place)?.title as string | undefined;
+              // The server refuses to take a place away from a quest that is on.
+              const canRemove = !isOn || !isVisible(place) || visible > TRAVEL_CHALLENGE_STOP_COUNT;
+              return (
+                <li key={place.id as string} className="space-y-3 rounded-xl border border-zinc-700 bg-zinc-900 p-4">
+                  <div className="space-y-1 text-base break-words text-zinc-300">
+                    <h3 className="text-lg font-semibold text-white">
+                      {i + 1}. {place.title as string}
+                    </h3>
+                    <p>{describeProof(place)}</p>
+                    <p>{prize ? `Prize: ${prize}` : "No prize yet"}</p>
+                    {isOn && !isVisible(place) && (
+                      <p className="font-medium text-amber-200">Travelers cannot see this place yet.</p>
+                    )}
+                  </div>
+                  <div className={canRemove ? "grid gap-3 sm:grid-cols-2" : undefined}>
+                    <SecondaryButton
+                      aria-label={`Change: ${place.title as string}`}
+                      onClick={() => openForm({ place })}
+                    >
+                      <Pencil className="size-5" aria-hidden /> Change
+                    </SecondaryButton>
+                    {canRemove && (
+                      <SecondaryButton
+                        aria-label={`Remove: ${place.title as string}`}
+                        onClick={() => askToRemove(place)}
+                      >
+                        <Trash2 className="size-5" aria-hidden /> Remove
+                      </SecondaryButton>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        {missing > 0 && next !== "places" && (
+          <SecondaryButton onClick={() => openForm({ place: null })}>Add a place</SecondaryButton>
+        )}
+      </section>
+
+      <QuestAppPreview
+        title={title}
+        bigReward={bigPrize ?? null}
+        businessName={shopName || null}
+        city={(shop?.city as string | null) ?? null}
+        coverUrl={(quest.cover_url as string | null) ?? null}
+      />
+
+      <MoreOptions>
+        <SecondaryButton onClick={() => openForm("quest")}>
+          <Pencil className="size-5" aria-hidden /> Change name, photo, dates or big prize
+        </SecondaryButton>
+
+        {shops.length > 1 && (
+          <Field
+            label="Which shop is this for?"
+            help="Travelers get every prize at this shop."
+            error={shopError}
+          >
+            {(props) => (
+              <select
+                {...props}
+                value={shopId}
+                disabled={busy}
+                onChange={(e) => changeShop(e.target.value)}
+                className={SELECT}
+              >
+                <option value="">No shop</option>
+                {shops
+                  // The current shop stays in the list while it is being checked again.
+                  .filter((s) => s.verification_status === "approved" || s.id === shopId)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+              </select>
+            )}
+          </Field>
+        )}
+
+        {ideas.length > 0 && (
+          <MoreOptions title="Ideas for a place">
+            {missing === 0 ? (
+              <p className="text-base text-zinc-300">
+                Your quest already has {TRAVEL_CHALLENGE_STOP_COUNT} places, so you cannot add an idea.
+              </p>
+            ) : (
+              <ul className="space-y-3">
+                {ideas.map((idea) => (
+                  <li key={idea.id as string} className="space-y-3 rounded-xl border border-zinc-700 bg-zinc-900 p-4">
+                    <div className="text-base break-words">
+                      <p className="font-semibold text-white">{idea.title as string}</p>
+                      <p className="text-zinc-300">{idea.description as string}</p>
+                    </div>
+                    <SecondaryButton
+                      aria-label={`Add this idea: ${idea.title as string}`}
+                      onClick={() => askToAddIdea(idea)}
+                    >
+                      Add this idea
+                    </SecondaryButton>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </MoreOptions>
+        )}
+
+        <SecondaryButton onClick={askToTrash}>
+          <Trash2 className="size-5" aria-hidden /> Move this quest to the Trash
+        </SecondaryButton>
+      </MoreOptions>
+
+      {dialog}
+    </div>
+  );
+}
+
+function pinOf(rec: Rec | null): LatLng | null {
+  if (rec?.latitude == null || rec.longitude == null) return null;
+  return { lat: Number(rec.latitude), lng: Number(rec.longitude) };
+}
+
+function describeProof(place: Rec): string {
+  switch (place.verification_type) {
+    case "photo_upload":
+      return "Travelers take a photo here.";
+    case "gps":
+      return place.duration_minutes == null
+        ? "Travelers stay here for a while."
+        : `Travelers stay here for ${plural(place.duration_minutes as number, "minute")}.`;
+    case "qr_scan":
+      return "Travelers scan a code here.";
+    case "quiz_answer":
+      return "Travelers answer a question here.";
+    default:
+      return "Travelers visit this place.";
+  }
+}
+
+/** Starts an ended quest again until the chosen day (30 days from today at first). */
+function RunAgain({ id, onRenewed }: { id: string; onRenewed: () => Promise<void> }) {
+  const [endDate, setEndDate] = useState(inThirtyDays);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  async function run(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (!endDate || endDate < manilaToday()) {
+      setError("Choose today or a later day.");
+      return;
+    }
+    setBusy(true);
+    setError(undefined);
+    const r = await tryAction(() => renewTravelChallenge(id, endDate));
+    if ("error" in r) setError(r.error);
+    else {
+      toast.success(`Your quest is on until ${longDate(endDate)}.`, LONG_TOAST);
+      await onRenewed();
+    }
+    setBusy(false);
+  }
+
+  return (
+    <form noValidate onSubmit={run} className="space-y-4">
+      <Field
+        label="New last day"
+        help={endDate ? `Travelers can play until ${longDate(endDate)}.` : undefined}
+        error={error}
+      >
+        {(props) => (
+          <Input
+            {...props}
+            type="date"
+            value={endDate}
+            min={manilaToday()}
+            onChange={(e) => setEndDate(e.target.value)}
+            className={INPUT}
+          />
+        )}
+      </Field>
+      <PrimaryButton type="submit" pending={busy}>
+        Run it again
+      </PrimaryButton>
+    </form>
+  );
+}
+
+// ─── One place ─────────────────────────────────────────────────────────────
+
+/** Saved as a JSON string by the server action, but as a list by older rows. */
+function savedChoices(value: unknown): string[] | undefined {
+  let list = value;
+  if (typeof value === "string") {
+    try {
+      list = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(list)) return undefined;
+  const choices = list.map(String).filter(Boolean);
+  return choices.length > 0 ? choices : undefined;
+}
+
+/**
+ * A place as form values; `null` gives a new one. Saving overwrites the whole
+ * place and its prize, so every value the action writes must be here, also the
+ * ones this form does not show.
+ */
+function placeValues(place: Rec | null) {
+  const rec = place ?? {};
+  const prize = firstPrize(rec);
+  const text = (value: unknown) => (value == null ? "" : String(value));
+  return {
+    title: text(rec.title),
+    description: text(rec.description),
+    instructions: text(rec.instructions),
+    type: (rec.type as string | null) ?? "checkin",
+    verification_type: (rec.verification_type as string | null) ?? (place ? "gps" : "photo_upload"),
+    establishment_type: text(rec.establishment_type),
+    xp_reward: (rec.xp_reward as number | null) ?? 50,
+    radius_meters: (rec.radius_meters as number | null) ?? 50,
+    duration_minutes: text(rec.duration_minutes),
+    latitude: text(rec.latitude),
+    longitude: text(rec.longitude),
+    // The database adds seconds ("09:00:00"), which the server does not accept back.
+    time_of_day_start: text(rec.time_of_day_start).slice(0, 5),
+    time_of_day_end: text(rec.time_of_day_end).slice(0, 5),
+    days_of_week: Array.isArray(rec.days_of_week) ? (rec.days_of_week as number[]) : [1, 2, 3, 4, 5, 6, 7],
+    max_completions: (rec.max_completions as number | null) ?? undefined,
+    quiz_question: text(rec.quiz_question),
+    quiz_choices: savedChoices(rec.quiz_choices),
+    quiz_answer: text(rec.quiz_answer),
+    reward_title: text(prize?.title),
+    reward_description: text(prize?.description),
+    reward_discount_type: ((prize?.discount_type as string | null) ?? "freebie") as PrizeType,
+    reward_discount_value: text(prize?.discount_value),
+    reward_max_redemptions: (prize?.max_redemptions as number | null) ?? undefined,
+    reward_expires_at: text(prize?.expires_at),
+  };
+}
+
+const PLACE_MORE = ["verification_type", "duration_minutes", "establishment_type", "reward_description"];
+const PLACE_SHOWN = [
+  "pin",
+  "title",
+  "description",
+  "reward_title",
+  "reward_discount_type",
+  "reward_discount_value",
+  ...PLACE_MORE,
+];
+
+function PlaceForm({
+  questId,
+  place,
+  shopName,
+  shopPin,
+  onSaved,
+  onCancel,
+}: {
+  questId: string;
+  /** The place to change, or null to add one. */
+  place: Rec | null;
+  shopName: string;
+  shopPin: LatLng | null;
+  onSaved: () => Promise<void>;
+  /** `lostReply`: a try lost its connection, so the place may be saved. */
+  onCancel: (lostReply: boolean) => void;
+}) {
+  const [form, setForm] = useState(() => placeValues(place));
+  // Stays the same when the owner tries again. Missing only without https.
+  const [newId] = useState(() => crypto.randomUUID?.());
+  const [lostReply, setLostReply] = useState(false);
+  // True once a place was chosen, so the words may be about that place.
+  const [chosen, setChosen] = useState(place !== null);
+  const { ask, dialog } = useAsk();
+  const [errors, setErrors] = useState<FormErrors>({});
+  const [saving, setSaving] = useState(false);
+  // Moves the map only when we want it to; dragging the pin leaves it alone.
+  const [center, setCenter] = useState<LatLng>(() => pinOf(place) ?? shopPin ?? ANGELES_CITY);
+  const formRef = useFocusFirstError(errors);
+
+  const set = (change: Partial<typeof form>) => setForm((f) => ({ ...f, ...change }));
+  const hasPin = form.latitude !== "" && form.longitude !== "";
+  const setPin = ({ lat, lng }: LatLng) => {
+    set({ latitude: String(lat), longitude: String(lng) });
+  };
+
+  function fillFrom(name: string, pin: LatLng, category: string | null = null) {
+    const { all, ours, theirs } = wordsForNewPlace(form, name, form.verification_type);
+    setPin(pin);
+    setCenter(pin);
+    setChosen(true);
+    set({ ...ours, establishment_type: category ? establishmentTypeFromCategory(category) : "" });
+    // Words typed before any place was chosen are about this one.
+    if (!chosen || theirs.length === 0) return;
+    ask({
+      title: "Change the words too?",
+      description: (
+        <div className="space-y-3">
+          <p>You chose {name}. These words may be about the old place:</p>
+          <ul className="list-disc space-y-1 pl-6 break-words">
+            {theirs.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
+          <p>
+            New words: {all.title}. {all.description}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <Button
-            variant="outline"
-            onClick={handleOpenEdit}
-            className="border-zinc-700 text-zinc-200 gap-2"
-          >
-            <Pencil className="h-4 w-4" /> Edit
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={handleDeleteTC}
-            className="text-zinc-400 hover:text-red-400 hover:bg-zinc-800 gap-2"
-          >
-            <Trash2 className="h-4 w-4" /> Delete
-          </Button>
-          {(status === "draft" || status === "rejected") && (
-            <Button
-              onClick={handleSubmit}
-              disabled={!canPublish}
-              title={
-                !canPublish
-                  ? `Add ${stopsUntilPublish} more stop${stopsUntilPublish === 1 ? "" : "s"} to reach ${TRAVEL_CHALLENGE_STOP_COUNT} before publishing`
-                  : undefined
-              }
-              className="bg-green-600 hover:bg-green-700 text-white gap-2 disabled:bg-zinc-700 disabled:text-zinc-400 disabled:cursor-not-allowed"
-            >
-              <Send className="h-4 w-4" />
-              {canPublish
-                ? "Publish"
-                : `${children.length}/${TRAVEL_CHALLENGE_STOP_COUNT} stops to publish`}
-            </Button>
+      ),
+      confirmLabel: "Yes, use the new words",
+      cancelLabel: "No, keep my words",
+      run: async () => set(all),
+    });
+  }
+
+  function changeProof(next: string) {
+    const saved = placeValues(place);
+    if (place && next === saved.verification_type) {
+      // Changed their mind: put back the saved distance and time too.
+      set({
+        verification_type: next,
+        type: saved.type,
+        radius_meters: saved.radius_meters,
+        duration_minutes: saved.duration_minutes,
+      });
+    } else if (next === "gps") {
+      set({ verification_type: next, type: "checkin", radius_meters: 50, duration_minutes: "30" });
+    } else {
+      set({ verification_type: next, type: "photo", radius_meters: 100, duration_minutes: "" });
+    }
+  }
+
+  function check(): FormErrors {
+    const problems: FormErrors = {};
+    if (!hasPin) problems.pin = "Please show us where this place is. Search for it, or tap the map.";
+    if (form.title.trim().length < 3) problems.title = "Type a name with 3 letters or more.";
+    if (form.description.trim().length < 10) {
+      problems.description = "Please write a little more. Use 10 letters or more.";
+    }
+    if (form.reward_title.trim().length < 3) problems.reward_title = "Type the prize. Use 3 letters or more.";
+    // An older place may have no time set; do not make the owner add one.
+    const neverSet = place?.verification_type === "gps" && place.duration_minutes == null;
+    if (
+      form.verification_type === "gps" &&
+      !(neverSet && form.duration_minutes === "") &&
+      !isWholeNumber(form.duration_minutes, 1, 480)
+    ) {
+      problems.duration_minutes = "Type the minutes, from 1 to 480.";
+    }
+    return problems;
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (saving) return;
+    const problems = check();
+    if (Object.keys(problems).length > 0) {
+      setErrors(problems);
+      return;
+    }
+    setErrors({});
+    setSaving(true);
+    const payload = {
+      ...form,
+      establishment_type: form.establishment_type || undefined,
+      latitude: parseFloat(form.latitude),
+      longitude: parseFloat(form.longitude),
+      duration_minutes: form.duration_minutes ? Number(form.duration_minutes) : undefined,
+      reward_discount_value: form.reward_discount_value ? parseFloat(form.reward_discount_value) : undefined,
+    };
+    const r = await tryAction<{ error: unknown } | { success: boolean }>(() =>
+      place ? updateChildChallenge(place.id as string, payload) : addChildChallenge(questId, payload, false, newId)
+    );
+    if ("error" in r) {
+      if (maybeSaved(r.error)) setLostReply(true);
+      setErrors(readErrors(r.error));
+      setSaving(false);
+      return;
+    }
+    // The button keeps waiting until this form closes.
+    await onSaved();
+  }
+
+  return (
+    <form ref={formRef} noValidate onSubmit={save} className="mx-auto max-w-2xl space-y-6">
+      <FormHeading>{place ? "Change this place" : "Add a place"}</FormHeading>
+
+      <PlaceSearch
+        near={shopPin}
+        error={hasPin ? undefined : errors.pin}
+        onPick={(p) => fillFrom(p.name, { lat: p.lat, lng: p.lng }, p.category)}
+      />
+      {!place && shopPin && (
+        <SecondaryButton onClick={() => fillFrom(shopName || "our shop", shopPin)}>
+          This place is my shop
+        </SecondaryButton>
+      )}
+
+      <div role="group" aria-label="Map" className="space-y-3">
+        <p className="text-base text-zinc-200">
+          {hasPin
+            ? "Is the red pin on the right spot? If not, tap the right spot on the map."
+            : "Or tap the spot on the map."}
+        </p>
+        <div className="overflow-hidden rounded-lg border border-zinc-600">
+          {MAPS_KEY ? (
+            <APIProvider apiKey={MAPS_KEY}>
+              <Map
+                style={{ width: "100%", height: 300 }}
+                defaultCenter={center}
+                defaultZoom={hasPin ? 16 : 13}
+                gestureHandling="greedy"
+                disableDefaultUI={false}
+                colorScheme="DARK"
+                onClick={(e) => {
+                  if (!e.detail.latLng) return;
+                  setPin(e.detail.latLng);
+                  setCenter(e.detail.latLng);
+                }}
+              >
+                <MapPanController target={center} zoom={hasPin ? 16 : 13} />
+                {hasPin && (
+                  <Marker
+                    position={{ lat: parseFloat(form.latitude), lng: parseFloat(form.longitude) }}
+                    draggable
+                    onDragEnd={(e) => {
+                      if (e.latLng) setPin({ lat: e.latLng.lat(), lng: e.latLng.lng() });
+                    }}
+                  />
+                )}
+              </Map>
+            </APIProvider>
+          ) : (
+            <div className="flex h-40 flex-col items-center justify-center gap-2 bg-zinc-800 px-4 text-center text-base text-zinc-300">
+              <MapPin className="size-6 text-red-400" aria-hidden />
+              <p>The map is not working now. Please search for the place above.</p>
+            </div>
           )}
         </div>
       </div>
 
-      <div className="grid items-start gap-4 md:grid-cols-[360px_1fr]">
-        <QuestAppPreview
-          title={(rec.title as string) ?? ""}
-          bigReward={(rec.big_reward_title as string | null) ?? null}
-          businessName={(rec.business as { name?: string } | null)?.name ?? null}
-          city={(rec.business as { city?: string | null } | null)?.city ?? null}
-          coverUrl={(rec.cover_url as string | null) ?? null}
-        />
-        {!rec.cover_url && (
-          <div className="rounded-xl border border-amber-700/50 bg-amber-900/15 p-4 text-sm text-amber-200 md:mt-6">
-            <p className="font-medium">No cover photo yet — travelers see a plain blue card.</p>
-            <p className="mt-1 text-amber-200/70">A photo of your place gets far more taps.</p>
-            <Button onClick={handleOpenEdit} className="mt-3 gap-2 bg-red-600 text-white hover:bg-red-700">
-              <ImagePlus className="h-4 w-4" /> Add a cover photo
-            </Button>
+      <Field
+        label="Name of this place"
+        help={place ? "If you tapped another place on the map, change the name too." : undefined}
+        error={errors.title}
+      >
+        {(props) => (
+          <Input
+            {...props}
+            value={form.title}
+            maxLength={120}
+            onChange={(e) => set({ title: e.target.value })}
+            className={INPUT}
+          />
+        )}
+      </Field>
+      <Field label="What should travelers do here?" error={errors.description}>
+        {(props) => (
+          <Textarea
+            {...props}
+            rows={3}
+            maxLength={500}
+            value={form.description}
+            onChange={(e) => set({ description: e.target.value })}
+            placeholder="Take a photo in front of the shop"
+            className={INPUT}
+          />
+        )}
+      </Field>
+      <Field
+        label="What small prize do they get?"
+        help="You give this at your shop."
+        error={errors.reward_title}
+      >
+        {(props) => (
+          <Input
+            {...props}
+            value={form.reward_title}
+            maxLength={100}
+            onChange={(e) => set({ reward_title: e.target.value })}
+            placeholder="Free drink"
+            className={INPUT}
+          />
+        )}
+      </Field>
+      <PrizeKind
+        kind={form.reward_discount_type}
+        value={form.reward_discount_value}
+        onChange={({ kind, value }) =>
+          set({ reward_discount_type: kind || "freebie", reward_discount_value: value })
+        }
+        kindError={errors.reward_discount_type}
+        valueError={errors.reward_discount_value}
+      />
+
+      <MoreOptions reveal={PLACE_MORE.some((name) => errors[name])}>
+        <Field label="How do travelers show they were here?" error={errors.verification_type}>
+          {(props) => (
+            <select
+              {...props}
+              value={form.verification_type}
+              onChange={(e) => changeProof(e.target.value)}
+              className={SELECT}
+            >
+              <option value="photo_upload">They take a photo</option>
+              <option value="gps">They stay here for some minutes</option>
+              {/* Only on older places; new ones cannot choose these. */}
+              {place?.verification_type === "qr_scan" && <option value="qr_scan">They scan a code</option>}
+              {place?.verification_type === "quiz_answer" && (
+                <option value="quiz_answer">They answer a question</option>
+              )}
+            </select>
+          )}
+        </Field>
+        {form.verification_type === "gps" && (
+          <Field label="How many minutes must they stay?" error={errors.duration_minutes}>
+            {(props) => (
+              <Input
+                {...props}
+                type="number"
+                min={1}
+                max={480}
+                inputMode="numeric"
+                value={form.duration_minutes}
+                onChange={(e) => set({ duration_minutes: e.target.value })}
+                className={INPUT}
+              />
+            )}
+          </Field>
+        )}
+        <Field label="What kind of place is it?" error={errors.establishment_type}>
+          {(props) => (
+            <select
+              {...props}
+              value={form.establishment_type}
+              onChange={(e) => set({ establishment_type: e.target.value })}
+              className={SELECT}
+            >
+              <option value="">Any</option>
+              {ESTABLISHMENT_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {ESTABLISHMENT_LABELS[type]}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="More about the prize" error={errors.reward_description}>
+          {(props) => (
+            <Input
+              {...props}
+              value={form.reward_description}
+              maxLength={300}
+              onChange={(e) => set({ reward_description: e.target.value })}
+              placeholder="Show your code to the cashier"
+              className={INPUT}
+            />
+          )}
+        </Field>
+      </MoreOptions>
+
+      <div className="space-y-3">
+        <FieldError>{bottomError(errors, PLACE_SHOWN)}</FieldError>
+        <PrimaryButton type="submit" pending={saving} pendingLabel="Saving…">
+          {place ? "Save" : "Add this place"}
+        </PrimaryButton>
+        <SecondaryButton onClick={() => onCancel(lostReply)} disabled={saving}>
+          Cancel
+        </SecondaryButton>
+      </div>
+      {dialog}
+    </form>
+  );
+}
+
+/** Search box with the places found under it. */
+function PlaceSearch({
+  near,
+  error,
+  onPick,
+}: {
+  near: LatLng | null;
+  error?: string;
+  onPick: (place: PlacePrediction) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<PlacePrediction[]>([]);
+  const [message, setMessage] = useState<string>();
+  const [searching, setSearching] = useState(false);
+  const lat = near?.lat;
+  const lng = near?.lng;
+
+  useEffect(() => {
+    const words = query.trim();
+    if (words.length < 2) return;
+    // Aborted when the words change, so a slow old answer never replaces a new one.
+    const request = new AbortController();
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const params = new URLSearchParams({ q: words });
+        if (lat != null && lng != null) {
+          params.set("lat", String(lat));
+          params.set("lng", String(lng));
+        }
+        const res = await fetch(`/v1/places/autocomplete?${params}`, { signal: request.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const places = ((await res.json()) as { data?: PlacePrediction[] }).data ?? [];
+        if (request.signal.aborted) return;
+        setFound(places);
+        setMessage(places.length === 0 ? "We did not find it. Check the spelling, or tap the map." : undefined);
+      } catch {
+        if (request.signal.aborted) return;
+        setFound([]);
+        setMessage(NO_CONNECTION);
+      }
+      setSearching(false);
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  }, [query, lat, lng]);
+
+  function change(next: string) {
+    setQuery(next);
+    setMessage(undefined);
+    if (next.trim().length < 2) {
+      setFound([]);
+      setSearching(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <Field label="Search for the place" help="Type the name, then tap it in the list." error={error}>
+        {(props) => (
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" aria-hidden />
+            <Input
+              {...props}
+              value={query}
+              onChange={(e) => change(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter would save the whole form.
+                if (e.key === "Enter") e.preventDefault();
+              }}
+              autoComplete="off"
+              className={`${INPUT} px-11`}
+            />
+            {searching && (
+              <Loader2 className="absolute top-1/2 right-3 size-5 -translate-y-1/2 animate-spin text-zinc-400" aria-hidden />
+            )}
           </div>
         )}
-      </div>
-
-      {questState({
-        status,
-        date_range_start: (rec.date_range_start as string | null) ?? null,
-        date_range_end: (rec.date_range_end as string | null) ?? null,
-      }) === "ended" && <RenewQuestBanner id={id} endedOn={(rec.date_range_end as string | null) ?? null} winnersFilled={filledWinnerCap(rec)} onRenewed={reload} />}
-
-      {/* Business assignment banner — shown when merchant has multiple businesses */}
-      {businesses.length > 1 && (() => {
-        const assignedBizId = rec.business_id as string | null;
-        const assignedBiz = businesses.find((b) => b.id === assignedBizId);
-        return (
-          <div className="flex items-center gap-3 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-3">
-            <div className="flex-1 min-w-0">
-              <p className="text-sm text-zinc-300 font-medium">Business</p>
-              <p className="text-xs text-zinc-500">
-                {assignedBiz ? assignedBiz.name : "Not assigned — stops can be placed anywhere"}
-              </p>
-            </div>
-            <Select
-              value={assignedBizId ?? "none"}
-              onValueChange={async (v) => {
-                const newBizId = v === "none" ? null : v;
-                const r = await setTravelChallengeBusiness(id, newBizId);
-                if ("error" in r) toast.error(r.error);
-                else { toast.success(newBizId ? "Business assigned." : "Business unassigned."); await reload(); }
-              }}
-            >
-              <SelectTrigger className="w-52 bg-zinc-800 border-zinc-700 text-white">
-                <span className="truncate">
-                  {assignedBiz?.name ?? "Assign a business"}
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">None (no radius limit)</SelectItem>
-                {businesses.filter((b) => b.verification_status === "approved").map((b) => (
-                  <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        );
-      })()}
-
-      {showEdit && (
-        <Card className="bg-zinc-900 border-zinc-700">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-white text-lg">Edit Quest</CardTitle>
-            <button type="button" onClick={() => setShowEdit(false)} aria-label="Close" className="text-zinc-500 hover:text-white">
-              <X className="h-5 w-5" />
-            </button>
-          </CardHeader>
-          <CardContent className="space-y-5">
-            {businesses.length > 1 && (
-              <div className="space-y-2">
-                <Label className="text-zinc-300">Business</Label>
-                <Select
-                  value={editForm.business_id}
-                  onValueChange={(v) => { if (v) setEditForm({ ...editForm, business_id: v }); }}
-                >
-                  <SelectTrigger className="w-full bg-zinc-800 border-zinc-700 text-white">
-                    <span className="truncate">
-                      {businesses.find((b) => b.id === editForm.business_id)?.name ?? "Select a business"}
-                    </span>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {businesses.filter((b) => b.verification_status === "approved").map((b) => (
-                      <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label className="text-zinc-300">Title *</Label>
-                <Input value={editForm.title} onChange={(e) => setEditForm({ ...editForm, title: e.target.value })} className="bg-zinc-800 border-zinc-700 text-white" />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label className="text-zinc-300">Description</Label>
-              <Textarea rows={2} value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} className="bg-zinc-800 border-zinc-700 text-white" />
-            </div>
-
-            <div className="space-y-2">
-              <Label className="text-zinc-300">Cover photo <span className="text-zinc-500">(shown on the quest card in the app)</span></Label>
-              {editCoverPreview || editForm.cover_url ? (
-                <div className="relative w-full h-40 rounded-lg overflow-hidden border border-zinc-700">
-                  <img
-                    src={editCoverPreview ?? editForm.cover_url}
-                    alt="Cover"
-                    className="w-full h-full object-cover"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditForm((f) => ({ ...f, cover_url: "" }));
-                      setEditCoverPreview(null);
-                    }}
-                    className="absolute top-2 right-2 p-1 rounded-full bg-black/60 text-white hover:bg-black/80"
-                    title="Remove cover"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : (
-                <label className="flex flex-col items-center justify-center gap-2 h-40 rounded-lg border-2 border-dashed border-zinc-700 hover:border-zinc-500 cursor-pointer transition-colors">
-                  {editUploading ? (
-                    <p className="text-sm text-zinc-400">Uploading...</p>
-                  ) : (
-                    <>
-                      <ImagePlus className="h-8 w-8 text-zinc-500" />
-                      <p className="text-sm text-zinc-400">
-                        Click to upload a cover image
-                      </p>
-                      <p className="text-xs text-zinc-600">Max 5 MB</p>
-                    </>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleEditCoverUpload}
-                    className="hidden"
-                    disabled={editUploading}
-                  />
-                </label>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label className="text-zinc-300">Start Date</Label>
-                  <Input type="date" value={editForm.date_range_start} onChange={(e) => setEditForm({ ...editForm, date_range_start: e.target.value })} className="bg-zinc-800 border-zinc-700 text-white" />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-zinc-300">End Date</Label>
-                  <Input type="date" value={editForm.date_range_end} onChange={(e) => setEditForm({ ...editForm, date_range_end: e.target.value })} className="bg-zinc-800 border-zinc-700 text-white" />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <Label className="text-zinc-300">Winner cap</Label>
-                <Input type="number" min={1} inputMode="numeric" placeholder="No cap" value={editForm.max_total_completions} onChange={(e) => setEditForm({ ...editForm, max_total_completions: e.target.value })} className="bg-zinc-800 border-zinc-700 text-white sm:w-1/2" />
-              </div>
-              <p className="text-xs text-zinc-500">
-                When the quest is playable. It ends on the end date or once the winner cap is reached, whichever comes first. {QUEST_END_RULE_MESSAGE}
-              </p>
-            </div>
-
-
-            <div className="pt-3 border-t border-zinc-800 space-y-3">
-              <h4 className="text-sm font-semibold text-white">
-                Big Reward (if completion mode = All)
-              </h4>
-
-              <div className="inline-flex rounded-lg border border-zinc-700 bg-zinc-800 p-0.5 text-xs">
-                {(["library", "custom"] as const).map((mode) => {
-                  const active = editForm.big_reward_source === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setEditForm({ ...editForm, big_reward_source: mode })}
-                      className={`px-3 py-1.5 rounded-md transition-colors ${
-                        active
-                          ? "bg-zinc-700 text-white"
-                          : "text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      {mode === "library"
-                        ? `Pick from library (${libraryRewards.length})`
-                        : "Custom"}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {editForm.big_reward_source === "library" ? (
-                libraryRewards.length === 0 ? (
-                  <p className="text-xs text-zinc-500">
-                    Your reward library is empty. Add one from the{" "}
-                    <a
-                      href="/admin/rewards"
-                      className="text-red-400 hover:text-red-300 underline"
-                    >
-                      Rewards page
-                    </a>{" "}
-                    or switch to Custom to update the existing one.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    <Label className="text-zinc-300">Reward</Label>
-                    <Select
-                      value={editForm.big_reward_reward_id || undefined}
-                      onValueChange={(v: string | null) => {
-                        if (!v) return;
-                        const picked = libraryRewards.find((r) => r.id === v);
-                        setEditForm({
-                          ...editForm,
-                          big_reward_reward_id: v,
-                          big_reward_title: picked?.title ?? "",
-                          big_reward_description: picked?.description ?? "",
-                          big_reward_discount_type:
-                            (picked?.discount_type ?? "") as typeof editForm.big_reward_discount_type,
-                          big_reward_discount_value:
-                            picked?.discount_value?.toString() ?? "",
-                        });
-                      }}
-                    >
-                      <SelectTrigger className="w-full bg-zinc-800 border-zinc-700 text-white">
-                        <SelectValue placeholder="Pick a reward" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {libraryRewards.map((r) => (
-                          <SelectItem key={r.id} value={r.id}>
-                            {r.title}{" "}
-                            {r.discount_type === "freebie"
-                              ? "(freebie)"
-                              : r.discount_value != null
-                                ? `(${r.discount_value}${
-                                    r.discount_type === "percentage" ? "%" : ""
-                                  })`
-                                : ""}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )
-              ) : (
-                <>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label className="text-zinc-300">Big reward title</Label>
-                      <Input
-                        value={editForm.big_reward_title}
-                        onChange={(e) =>
-                          setEditForm({ ...editForm, big_reward_title: e.target.value })
-                        }
-                        className="bg-zinc-800 border-zinc-700 text-white"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label className="text-zinc-300">Type</Label>
-                      <Select
-                        value={editForm.big_reward_discount_type || undefined}
-                        onValueChange={(v: string | null) =>
-                          setEditForm({
-                            ...editForm,
-                            big_reward_discount_type: (v ?? "") as typeof editForm.big_reward_discount_type,
-                          })
-                        }
-                      >
-                        <SelectTrigger className="w-full bg-zinc-800 border-zinc-700 text-white">
-                          <SelectValue placeholder="(none)" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="percentage">% discount</SelectItem>
-                          <SelectItem value="fixed">Fixed amount</SelectItem>
-                          <SelectItem value="freebie">Freebie</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label className="text-zinc-300">Big reward description</Label>
-                    <Textarea
-                      rows={2}
-                      value={editForm.big_reward_description}
-                      onChange={(e) =>
-                        setEditForm({
-                          ...editForm,
-                          big_reward_description: e.target.value,
-                        })
-                      }
-                      className="bg-zinc-800 border-zinc-700 text-white"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label className="text-zinc-300">Big reward value</Label>
-                    <Input
-                      type="number"
-                      value={editForm.big_reward_discount_value}
-                      onChange={(e) =>
-                        setEditForm({
-                          ...editForm,
-                          big_reward_discount_value: e.target.value,
-                        })
-                      }
-                      className="bg-zinc-800 border-zinc-700 text-white"
-                    />
-                  </div>
-                  <label className="flex items-center gap-2.5 text-sm text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editForm.big_reward_save_to_library}
-                      onChange={(e) =>
-                        setEditForm({
-                          ...editForm,
-                          big_reward_save_to_library: e.target.checked,
-                        })
-                      }
-                      className="h-5 w-5 rounded border-zinc-700 bg-zinc-800 text-red-600 focus:ring-red-600"
-                    />
-                    Also save this reward to my Rewards library for reuse
-                  </label>
-                </>
-              )}
-            </div>
-
-            <div className="flex gap-2 pt-3 border-t border-zinc-800">
-              <Button onClick={handleSaveEdit} disabled={editSaving} className="h-11 px-6 text-base bg-red-600 hover:bg-red-700 text-white mt-3">
-                {editSaving ? "Saving..." : "Save Changes"}
-              </Button>
-              <Button variant="ghost" onClick={() => { setShowEdit(false); setEditCoverPreview(null); }} className="h-11 px-5 text-base text-zinc-400 mt-3">Cancel</Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      <div className="flex gap-3 items-center">
-        <Button
-          onClick={() => {
-            // If we're closing or were mid-edit, reset to a fresh
-            // "Add" state so the user doesn't keep the previous edit's
-            // values bleeding into a new stop.
-            if (showChild) {
-              setShowChild(false);
-              setEditingChildId(null);
-              setChild({ ...emptyChild });
-            } else {
-              setEditingChildId(null);
-              setChild({ ...emptyChild });
-              setShowChild(true);
-              setDefaultsFromBiz();
-            }
-          }}
-          disabled={atStopLimit}
-          className="bg-red-600 hover:bg-red-700 text-white gap-2"
-        >
-          <Plus className="h-4 w-4" /> Add Stop
-        </Button>
-        <span className="text-xs text-zinc-500">
-          {children.length}/{TRAVEL_CHALLENGE_STOP_COUNT} stops
-          {!canPublish && (status === "draft" || status === "rejected") ? (
-            <span className="text-zinc-400">
-              {" "}
-              · {stopsUntilPublish} more needed to publish
-            </span>
-          ) : null}
-        </span>
-        <Button
-          variant="outline"
-          onClick={() => setShowTemplates((v) => !v)}
-          className="border-zinc-700 text-zinc-200 gap-2"
-        >
-          <FileStack className="h-4 w-4" /> Clone from Template
-        </Button>
-      </div>
-
-      {showTemplates && (
-        <Card className="bg-zinc-900 border-zinc-800">
-          <CardHeader>
-            <CardTitle className="text-white text-base">
-              Template Library
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {templates.length === 0 && (
-              <p className="text-zinc-500 text-sm">
-                No templates published yet.
-              </p>
-            )}
-            {templates.map((t) => {
-              const tr = t as Record<string, unknown>;
-              return (
-                <div
-                  key={tr.id as string}
-                  className="flex items-center justify-between p-3 rounded-lg border border-zinc-800"
-                >
-                  <div>
-                    <div className="font-medium text-white text-sm">
-                      {tr.title as string}
-                    </div>
-                    <div className="text-xs text-zinc-400 line-clamp-1">
-                      {tr.description as string}
-                    </div>
-                  </div>
-                  <Button
-                    size="sm"
-                    onClick={() => handleClone(tr.id as string)}
-                    className="bg-zinc-800 hover:bg-zinc-700 text-white"
-                  >
-                    Clone
-                  </Button>
-                </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      )}
-
-      {showChild && (
-        <Card className="bg-zinc-900 border-zinc-800">
-          <CardHeader>
-            <CardTitle className="text-white text-base">
-              {editingChildId ? "Edit Challenge" : "Add Challenge to this Set"}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {/* --- Location search --- */}
-            <div className="space-y-2" ref={placeContainerRef}>
-              <Label className="text-zinc-300">Search for a location *</Label>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
-                <Input
-                  value={placeQuery}
-                  onChange={(e) => setPlaceQuery(e.target.value)}
-                  onFocus={() => {
-                    if (placePredictions.length > 0) setShowPlaceResults(true);
-                  }}
-                  placeholder="e.g. Jollibee, Boracay Beach..."
-                  className="bg-zinc-800 border-zinc-700 text-white pl-9 h-10"
-                  autoComplete="off"
-                />
-                {placeSearching && (
-                  <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-zinc-500" />
-                )}
-              </div>
-              {showPlaceResults && placePredictions.length > 0 && (
-                <div className="rounded-lg border border-zinc-800 bg-zinc-900 shadow-lg overflow-hidden z-50 relative">
-                  {placePredictions.map((p) => (
-                    <button
-                      key={p.placeId}
-                      type="button"
-                      onClick={() => handleSelectPlace(p)}
-                      className="flex w-full items-start gap-3 px-3 py-2 text-left transition-colors hover:bg-zinc-800"
-                    >
-                      <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-white">
-                          {p.name}
-                        </div>
-                        {p.address && (
-                          <div className="truncate text-xs text-zinc-400">
-                            {p.address}
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {child.latitude && child.longitude && (
-                <p className="text-xs text-zinc-400">
-                  📍 {parseFloat(child.latitude).toFixed(5)}, {parseFloat(child.longitude).toFixed(5)}
-                </p>
-              )}
-            </div>
-
-            {/* --- Interactive map --- */}
-            <div className="overflow-hidden rounded-lg border border-zinc-800">
-              {MAPS_KEY ? (
-                <APIProvider apiKey={MAPS_KEY}>
-                  <Map
-                    style={{ width: "100%", height: 300 }}
-                    defaultCenter={mapCenter}
-                    defaultZoom={hasPin ? 16 : 13}
-                    gestureHandling="greedy"
-                    disableDefaultUI={false}
-                    colorScheme="DARK"
-                    onClick={(e) => {
-                      if (e.detail.latLng) {
-                        const lat = e.detail.latLng.lat;
-                        const lng = e.detail.latLng.lng;
-                        setChild((c) => ({
-                          ...c,
-                          latitude: String(lat),
-                          longitude: String(lng),
-                        }));
-                        setMapCenter({ lat, lng });
-                      }
-                    }}
-                  >
-                    <MapPanController target={mapCenter} zoom={hasPin ? 16 : 13} />
-                    {hasPin && (
-                      <Marker
-                        position={{ lat: parseFloat(child.latitude), lng: parseFloat(child.longitude) }}
-                        draggable
-                        onDragEnd={(e) => {
-                          if (e.latLng) {
-                            setChild((c) => ({
-                              ...c,
-                              latitude: String(e.latLng!.lat()),
-                              longitude: String(e.latLng!.lng()),
-                            }));
-                          }
-                        }}
-                      />
-                    )}
-                  </Map>
-                </APIProvider>
-              ) : (
-                <div className="flex h-[300px] flex-col items-center justify-center gap-2 bg-zinc-800 text-zinc-400">
-                  <MapPin className="h-6 w-6 text-red-400" />
-                  <p className="text-xs">
-                    Add <code className="rounded bg-zinc-700 px-1">NEXT_PUBLIC_GOOGLE_MAPS_KEY</code> to see the map
-                  </p>
-                </div>
-              )}
-            </div>
-            <p className="text-xs text-zinc-500">Click anywhere on the map to place a pin, or drag the marker to adjust.</p>
-
-            <div className="space-y-2">
-              <Label className="text-zinc-300">Title *</Label>
-              <Input
-                value={child.title}
-                onChange={(e) =>
-                  setChild({ ...child, title: e.target.value })
-                }
-                placeholder="e.g. Visit Jollibee Clark"
-                className="bg-zinc-800 border-zinc-700 text-white"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label className="text-zinc-300">Challenge Description *</Label>
-              <Textarea
-                rows={2}
-                value={child.description}
-                onChange={(e) =>
-                  setChild({ ...child, description: e.target.value })
-                }
-                placeholder="Describe what the traveler needs to do at this location"
-                className="bg-zinc-800 border-zinc-700 text-white"
-              />
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label className="text-zinc-300">Verification *</Label>
-                <Select
-                  value={child.verification_type}
-                  onValueChange={(v: string | null) => {
-                    if (!v) return;
-                    setChild({
-                      ...child,
-                      verification_type: v as typeof child.verification_type,
-                      type: v === "gps" ? "checkin" : "photo",
-                      radius_meters: v === "gps" ? 50 : 100,
-                    });
-                  }}
-                >
-                  <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="gps">GPS — Stay at location for a duration</SelectItem>
-                    <SelectItem value="photo_upload">Photo — Take a photo as proof</SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-zinc-500">
-                  {child.verification_type === "gps"
-                    ? "User must stay within 50m of the pin for the specified duration."
-                    : "User takes a photo at the location as proof of visit."}
-                </p>
-              </div>
-              {child.verification_type === "gps" && (
-                <div className="space-y-2">
-                  <Label className="text-zinc-300">Duration (minutes) *</Label>
-                  <Input
-                    type="number"
-                    value={child.duration_minutes}
-                    onChange={(e) =>
-                      setChild({ ...child, duration_minutes: e.target.value })
-                    }
-                    placeholder="30"
-                    min={1}
-                    className="bg-zinc-800 border-zinc-700 text-white"
-                  />
-                  <p className="text-xs text-zinc-500">
-                    How long the traveler must stay at this spot.
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label className="text-zinc-300">Establishment</Label>
-                <Select
-                  value={child.establishment_type ?? undefined}
-                  onValueChange={(v: string | null) =>
-                    setChild({
-                      ...child,
-                      establishment_type: (v ?? undefined) as
-                        | EstablishmentType
-                        | undefined,
-                    })
-                  }
-                >
-                  <SelectTrigger className="bg-zinc-800 border-zinc-700 text-white">
-                    <SelectValue placeholder="Any" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ESTABLISHMENT_TYPES.map((t) => (
-                      <SelectItem key={t} value={t}>
-                        {ESTABLISHMENT_LABELS[t]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-zinc-800 space-y-3">
-              <h4 className="text-sm font-semibold text-white">
-                Reward
-              </h4>
-              <p className="text-xs text-zinc-500">
-                After completing the challenge, the traveler gets a QR code to claim this reward at your business.
-              </p>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label className="text-zinc-300">Reward Title *</Label>
-                  <Input
-                    value={child.reward_title}
-                    onChange={(e) =>
-                      setChild({ ...child, reward_title: e.target.value })
-                    }
-                    placeholder="e.g. Free Iced Coffee, 20% Off Meal"
-                    className="bg-zinc-800 border-zinc-700 text-white"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-zinc-300">Reward Description</Label>
-                  <Input
-                    value={child.reward_description}
-                    onChange={(e) =>
-                      setChild({ ...child, reward_description: e.target.value })
-                    }
-                    placeholder="e.g. Show QR code to the cashier"
-                    className="bg-zinc-800 border-zinc-700 text-white"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <Button
-                onClick={() => handleAddChild(false)}
-                disabled={saving}
-                className="bg-red-600 hover:bg-red-700 text-white"
-              >
-                {saving
-                  ? "Saving..."
-                  : editingChildId
-                    ? "Save Changes"
-                    : "Add Challenge"}
-              </Button>
-              {!editingChildId && (
-                <Button
-                  variant="outline"
-                  onClick={() => handleAddChild(true)}
-                  disabled={saving}
-                  title="Add this stop but keep it as a draft — it won't be shown to players until the set is published."
-                  className="border-zinc-700 text-zinc-200"
-                >
-                  Save as Draft
-                </Button>
-              )}
-              <Button
-                variant="ghost"
+      </Field>
+      <p role="status" className="text-base text-amber-200 empty:hidden">
+        {message}
+      </p>
+      {found.length > 0 && (
+        <ul className="overflow-hidden rounded-lg border border-zinc-600 bg-zinc-900">
+          {found.map((p) => (
+            <li key={p.placeId} className="border-b border-zinc-700 last:border-b-0">
+              <button
+                type="button"
                 onClick={() => {
-                  setShowChild(false);
-                  setEditingChildId(null);
-                  setChild({ ...emptyChild });
+                  onPick(p);
+                  change("");
                 }}
-                className="text-zinc-400"
+                className="flex min-h-14 w-full items-start gap-3 px-3 py-3 text-left hover:bg-zinc-800"
               >
-                Cancel
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+                <MapPin className="mt-1 size-5 shrink-0 text-red-400" aria-hidden />
+                <span className="min-w-0 flex-1 text-base break-words">
+                  <span className="block font-semibold text-white">{p.name}</span>
+                  {p.address && <span className="block text-zinc-300">{p.address}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
-
-      <Card className="bg-zinc-900 border-zinc-800">
-        <CardHeader>
-          <CardTitle className="text-white text-base">
-            Challenges in this set
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="divide-y divide-zinc-800">
-            {children.length === 0 && (
-              <p className="text-zinc-500 text-sm">No challenges yet.</p>
-            )}
-            {children.map((c) => {
-              const cr = c as Record<string, unknown>;
-              const vType = cr.verification_type as string | null;
-              const dur = cr.duration_minutes as number | null;
-              const rewards = (cr.rewards as Record<string, unknown>[] | null) ?? [];
-              const rewardTitle = rewards[0]?.title as string | null;
-              const isEditingThis = editingChildId === cr.id;
-              return (
-                <div
-                  key={cr.id as string}
-                  className="flex items-center justify-between py-3"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-white">
-                        {cr.title as string}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className="border-zinc-700 text-zinc-400 text-[10px] uppercase"
-                      >
-                        {vType === "gps" ? `GPS · ${dur ?? "?"}min` : vType === "photo_upload" ? "Photo" : (vType ?? "—")}
-                      </Badge>
-                      {isEditingThis && (
-                        <Badge className="bg-zinc-700 text-zinc-200 text-[10px]">
-                          Editing
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="text-xs text-zinc-500 mt-1">
-                      {rewardTitle ? `Reward: ${rewardTitle}` : "No reward"}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleEditChild(cr)}
-                      className="text-zinc-400 hover:text-white"
-                      title="Edit challenge"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleRemove(cr.id as string)}
-                      className="text-zinc-400 hover:text-red-400"
-                      title="Delete challenge"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
     </div>
   );
 }
 
 /**
- * Shown on a quest that has ended: travelers can no longer see or play it.
- * One tap runs it again until the chosen day (default: 30 days from today).
+ * Moves the map when its target changes. The map stays uncontrolled, so it does
+ * not snap back while the owner drags it.
  */
-/** The winner cap, if every winner spot is taken; otherwise null. */
-function filledWinnerCap(rec: Record<string, unknown>): number | null {
-  const cap = rec.max_total_completions as number | null;
-  const winners = (rec.current_total_completions as number | null) ?? 0;
-  return cap != null && winners >= cap ? cap : null;
-}
-
-function RenewQuestBanner({
-  id,
-  endedOn,
-  winnersFilled,
-  onRenewed,
-}: {
-  id: string;
-  endedOn: string | null;
-  /** The winner cap, when the quest ended because it filled. */
-  winnersFilled: number | null;
-  onRenewed: () => Promise<void> | void;
-}) {
-  const [endDate, setEndDate] = useState(() => {
-    const d = new Date(`${manilaToday()}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + 30);
-    return d.toISOString().slice(0, 10);
-  });
-  const [busy, setBusy] = useState(false);
-  return (
-    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-700/60 bg-amber-900/20 px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <p className="font-medium text-amber-200">
-          {winnersFilled != null
-            ? `This quest has ended: all ${winnersFilled} winners have finished.`
-            : `This quest has ended${endedOn ? ` (last day: ${endedOn})` : ""}.`}
-        </p>
-        <p className="text-sm text-amber-200/70">Travelers can no longer see or play it. Run it again to bring it back.</p>
-      </div>
-      <Input
-        type="date"
-        value={endDate}
-        min={manilaToday()}
-        onChange={(e) => setEndDate(e.target.value)}
-        className="w-44 border-zinc-700 bg-zinc-800 text-white"
-      />
-      <Button
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          const r = await renewTravelChallenge(id, endDate);
-          setBusy(false);
-          if ("error" in r) toast.error(r.error);
-          else {
-            toast.success(`Quest is live again until ${endDate}.`);
-            await onRenewed();
-          }
-        }}
-        className="bg-green-600 text-white hover:bg-green-700"
-      >
-        {busy ? "Starting…" : "Run it again"}
-      </Button>
-    </div>
-  );
+function MapPanController({ target: { lat, lng }, zoom }: { target: LatLng; zoom: number }) {
+  const map = useMap();
+  useEffect(() => {
+    map?.panTo({ lat, lng });
+  }, [map, lat, lng]);
+  useEffect(() => {
+    map?.setZoom(zoom);
+  }, [map, zoom]);
+  return null;
 }

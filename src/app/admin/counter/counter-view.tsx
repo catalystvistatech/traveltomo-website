@@ -5,6 +5,7 @@ import Link from "next/link";
 import { answerStampRequest, type CounterResult } from "@/lib/actions/counter";
 import { RedeemCodeBox } from "@/components/dashboard/redeem-code-box";
 import type { CounterRequest } from "@/lib/counter";
+import { ApprovedVisits } from "./approved-visits";
 
 const POLL_MS = 3000;
 const UNDO_MS = 2 * 60_000;
@@ -12,7 +13,11 @@ const UNDO_MS = 2 * 60_000;
 const GONE_MS = 3000;
 const OFFLINE = "No connection. Please try again.";
 
-const focus = "focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-current";
+// The ring sits outside the button, so it must stand out from what is behind
+// it. Marked important because merchant-ui.css sets a white ring everywhere.
+const ring = "focus-visible:outline-3 focus-visible:outline-offset-2";
+const ringOnLight = `${ring} focus-visible:outline-[#0B0B0B]!`;
+const ringOnDark = `${ring} focus-visible:outline-white!`;
 
 type Done = { request: CounterRequest; message: string };
 
@@ -41,12 +46,22 @@ function summary(r: CounterRequest, action: "grant" | "decline", result: Counter
   return `${r.name} has ${result.stamps} of ${result.required} stamps`;
 }
 
-export function CounterView({ initialQueue, shopName }: { initialQueue: CounterRequest[]; shopName: string }) {
+export function CounterView({
+  initialQueue,
+  shopName,
+  merchant,
+}: {
+  initialQueue: CounterRequest[];
+  shopName: string;
+  /** Shop owners get the larger text of merchant-ui.css; staff do not. */
+  merchant: boolean;
+}) {
   const [queue, setQueue] = useState(initialQueue);
   const [problem, setProblem] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [typing, setTyping] = useState(false);
+  const [noCode, setNoCode] = useState(false);
   // The customer on screen. Only staff, or a pause after they leave, changes
   // it, so a tap can't land on someone who just slid into their place.
   const [shown, setShown] = useState<CounterRequest | null>(initialQueue[0] ?? null);
@@ -156,11 +171,14 @@ export function CounterView({ initialQueue, shopName }: { initialQueue: CounterR
   }
 
   return (
-    <div className="flex min-h-dvh flex-1 flex-col bg-white text-[#0B0B0B] [color-scheme:light]">
+    <div
+      data-ui={merchant ? "merchant" : undefined}
+      className="flex min-h-dvh flex-1 flex-col bg-white text-[#0B0B0B] [color-scheme:light]"
+    >
       <header className="flex items-center justify-between gap-4 px-6 py-4">
         <strong className="min-w-0 truncate text-xl">{shopName}</strong>
-        <Link href="/admin" className={`flex min-h-11 items-center text-[#525B65] underline underline-offset-4 ${focus}`}>
-          Dashboard
+        <Link href="/admin" className={`flex min-h-12 shrink-0 items-center text-lg font-semibold text-[#525B65] underline underline-offset-4 ${ringOnLight}`}>
+          Home
         </Link>
       </header>
 
@@ -195,7 +213,7 @@ export function CounterView({ initialQueue, shopName }: { initialQueue: CounterR
                 key={r.id}
                 type="button"
                 onClick={() => setShown(r)}
-                className={`min-h-14 shrink-0 rounded-2xl bg-[#F1F3F5] px-5 text-lg font-semibold ${focus}`}
+                className={`min-h-14 shrink-0 rounded-2xl bg-[#F1F3F5] px-5 text-lg font-semibold ${ringOnLight}`}
               >
                 <span className="tabular-nums">{r.number}</span> {r.name}
               </button>
@@ -204,9 +222,9 @@ export function CounterView({ initialQueue, shopName }: { initialQueue: CounterR
         )}
 
         {done && (
-          <div role="status" className="flex items-center justify-between gap-4 rounded-2xl bg-[#0B0B0B] py-2 pr-2 pl-5 text-white">
+          <div role="status" className="flex items-center justify-between gap-4 rounded-2xl bg-[#0B0B0B] py-2 pr-2 pl-5 text-lg text-white">
             <span className="min-w-0 [overflow-wrap:anywhere]">{done.message}</span>
-            <button type="button" disabled={busy} onClick={() => undo(done)} className={`min-h-12 shrink-0 rounded-xl px-5 font-bold underline underline-offset-4 ${focus}`}>
+            <button type="button" disabled={busy} onClick={() => undo(done)} className={`min-h-12 shrink-0 rounded-xl px-5 font-bold underline underline-offset-4 ${ringOnDark}`}>
               Undo
             </button>
           </div>
@@ -216,15 +234,24 @@ export function CounterView({ initialQueue, shopName }: { initialQueue: CounterR
           type="button"
           aria-expanded={typing}
           onClick={() => setTyping((t) => !t)}
-          className={`min-h-12 rounded-2xl text-lg font-semibold underline underline-offset-4 ${focus}`}
+          className={`min-h-14 rounded-2xl border-2 border-[#0B0B0B] px-4 text-lg font-semibold ${ringOnLight}`}
         >
-          {typing ? "Hide code box" : "Customer showing a code?"}
+          {typing ? "Close the code box" : "Type a customer's code"}
         </button>
         {typing && (
           <div className="dark [color-scheme:dark]">
             <RedeemCodeBox />
           </div>
         )}
+        <button
+          type="button"
+          aria-expanded={noCode}
+          onClick={() => setNoCode((open) => !open)}
+          className={`min-h-14 rounded-2xl border-2 border-[#0B0B0B] px-4 text-lg font-semibold ${ringOnLight}`}
+        >
+          {noCode ? "Close the list of approved visits" : "Customer has no code?"}
+        </button>
+        {noCode && <ApprovedVisits />}
       </main>
     </div>
   );
@@ -240,6 +267,7 @@ function Request({
   onAnswer: (r: CounterRequest, action: "grant" | "decline", count?: number) => void;
 }) {
   const freebie = r.kind === "redeem";
+  const focus = freebie ? ringOnLight : ringOnDark;
   const more = Array.from({ length: Math.max(0, r.maxStamps - 1) }, (_, i) => i + 2);
   return (
     <section
@@ -290,7 +318,7 @@ function Request({
           onClick={() => onAnswer(r, "decline")}
           className={`min-h-13 w-full rounded-2xl text-lg font-semibold disabled:opacity-60 ${focus}`}
         >
-          {freebie ? "Not now" : "No purchase"}
+          {freebie ? "Not now" : "Did not buy"}
         </button>
       </div>
     </section>

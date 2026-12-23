@@ -68,7 +68,7 @@ export function BillingView({
   return (
     <div className="max-w-5xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white">Billing &amp; Plan</h1>
+        <h1 className="text-2xl font-bold text-white"><span className="for-staff">Billing &amp; Plan</span><span className="for-shop">Plan and payment</span></h1>
         <p className="text-zinc-400 mt-1">
           Your plan controls how many businesses you can run. Upgrade anytime.
         </p>

@@ -1,33 +1,27 @@
 "use client";
 
-// Add / edit a business in four plain steps:
-//   1. Find it on Google  -> fills name, address, map pin and type
-//   2. The basics         -> type as big tap targets, optional description
-//   3. When you're open   -> one-tap presets, custom table only if needed
-//   4. Who can find you   -> distance chips instead of typing meters
-// Contact details are optional and folded away.
+// "Change shop details": one page with everything about a shop that already
+// exists. New shops use business-setup.tsx, which shares the checks and the
+// hours, distance and contact parts below.
 
-import { useState, useTransition } from "react";
-import { toast } from "sonner";
-import {
-  BedDouble,
-  Check,
-  Coffee,
-  Copy,
-  Hotel,
-  Mountain,
-  PawPrint,
-  ShoppingBag,
-  Sparkles,
-  Store,
-  UtensilsCrossed,
-  Wine,
-  type LucideIcon,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { useEffect, useRef, useState } from "react";
+import { MapPin } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  BigChoice,
+  Field,
+  FieldError,
+  MoreOptions,
+  NO_CONNECTION,
+  PAGE_IS_OLD,
+  Notice,
+  PrimaryButton,
+  SecondaryButton,
+  SOMETHING_WRONG,
+  tryAction,
+  type FieldInputProps,
+} from "@/components/dashboard/merchant-ui";
 import { upsertBusiness, submitBusinessForVerification } from "@/lib/actions/business";
 import {
   ESTABLISHMENT_LABELS,
@@ -36,35 +30,164 @@ import {
   type EstablishmentType,
   type ExtendedBusinessInput,
 } from "@/lib/validations/marketplace";
-import { BusinessLocationPicker, type BusinessLocationValue } from "@/components/business-location-picker";
-import { establishmentTypeFromCategory } from "@/lib/establishment";
+import { BusinessLocationPicker } from "@/components/business-location-picker";
 import { MAX_SERVICE_RADIUS_M, MIN_SERVICE_RADIUS_M } from "@/lib/constants/service-radius";
 
-const DAYS: (keyof BusinessHoursInput)[] = [
+export const DAYS: (keyof BusinessHoursInput)[] = [
   "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
 ];
 
-const TYPE_ICONS: Record<EstablishmentType, LucideIcon> = {
-  restaurant: UtensilsCrossed,
-  cafe: Coffee,
-  hotel: Hotel,
-  motel: BedDouble,
-  adventure: Mountain,
-  bar: Wine,
-  shop: ShoppingBag,
-  spa: Sparkles,
-  animal_themed: PawPrint,
-  other: Store,
+const INPUT = "h-auto min-h-12 border-zinc-500 bg-zinc-900 text-white";
+
+// ─── Checking the answers ──────────────────────────────────────────────────
+
+export type ShopErrors = Partial<Record<keyof ExtendedBusinessInput, string>>;
+
+/** A shop that may still miss its type. */
+export type ShopAnswers = Omit<ExtendedBusinessInput, "establishment_type"> & {
+  establishment_type: EstablishmentType | null;
 };
 
-const REACH_OPTIONS = [
-  { meters: 1000, title: "Walking distance", hint: "1 km" },
-  { meters: 2000, title: "Neighborhood", hint: "2 km" },
-  { meters: 5000, title: "Whole city", hint: "5 km" },
-  { meters: 10000, title: "The region", hint: "10 km" },
-];
+const PROBLEMS: ShopErrors = {
+  name: "Please type the name of your shop, from 2 to 100 letters.",
+  description: "This is too long. Please make it shorter.",
+  address: "Please type the street or a landmark near your shop.",
+  city: "Please type the city.",
+  establishment_type: "Please choose the kind of shop.",
+  latitude: "Please show us where your shop is.",
+  longitude: "Please show us where your shop is.",
+  google_place_id: "Please show us where your shop is.",
+  service_radius_meters: `Please type a distance from ${MIN_SERVICE_RADIUS_M / 1000} to ${MAX_SERVICE_RADIUS_M / 1000} km.`,
+  contact_phone: "This phone number is too long. Please check it.",
+  contact_email: "Please check the email. It should look like name@gmail.com.",
+  website: "Please check the website. It should look like facebook.com/myshop.",
+  hours: "Please check your opening hours.",
+};
 
-type HoursPreset = "everyday" | "weekdays" | "custom";
+/** Address and city in one line. Google's address often has the city already. */
+export function fullAddress(address: string, city: string): string {
+  return !city || address.toLowerCase().includes(city.toLowerCase()) ? address : `${address}, ${city}`;
+}
+
+/** "facebook.com/myshop" is what people type, but the server needs https://. */
+function withHttps(website: string | undefined): string {
+  const text = (website ?? "").trim();
+  return !text || /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
+}
+
+function isWebsite(website: string): boolean {
+  try {
+    const url = new URL(website);
+    return /^https?:$/.test(url.protocol) && url.hostname.includes(".");
+  } catch {
+    return false;
+  }
+}
+
+/** The full shop as the server expects it. */
+export function toShop(answers: ShopAnswers): ExtendedBusinessInput {
+  return {
+    ...answers,
+    // Checked by checkShop() first.
+    establishment_type: answers.establishment_type as EstablishmentType,
+    name: answers.name.trim(),
+    description: (answers.description ?? "").trim(),
+    address: answers.address.trim(),
+    city: answers.city.trim(),
+    contact_phone: (answers.contact_phone ?? "").trim(),
+    contact_email: (answers.contact_email ?? "").trim(),
+    website: withHttps(answers.website),
+  };
+}
+
+export function hoursProblem(hours: BusinessHoursInput): string | undefined {
+  if (DAYS.every((d) => hours[d].closed)) return "Please choose at least one day when you are open.";
+  const day = DAYS.find((d) => !hours[d].closed && !(hours[d].open && hours[d].close));
+  return day && `Please choose the opening and closing time for ${dayName(day)}.`;
+}
+
+/** The server's rules in plain words, so the owner sees them before sending. */
+export function checkShop(answers: ShopAnswers): ShopErrors {
+  const shop = toShop(answers);
+  const errors: ShopErrors = {};
+  const need = (field: keyof ShopErrors, ok: boolean) => {
+    if (!ok) errors[field] = PROBLEMS[field];
+  };
+  const between = (n: number, min: number, max: number) => Number.isFinite(n) && n >= min && n <= max;
+
+  need("name", between(shop.name.length, 2, 100));
+  need("address", shop.address.length >= 5);
+  if (shop.address.length > 200) errors.address = "This address is too long. Please make it shorter.";
+  need("city", between(shop.city.length, 2, 100));
+  need("latitude", between(shop.latitude, -90, 90) && between(shop.longitude, -180, 180));
+  need("establishment_type", !!answers.establishment_type);
+  const hours = hoursProblem(shop.hours);
+  if (hours) errors.hours = hours;
+  need("description", (shop.description ?? "").length <= 500);
+  need("contact_phone", (shop.contact_phone ?? "").length <= 30);
+  need("contact_email", !shop.contact_email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(shop.contact_email));
+  need("website", !shop.website || isWebsite(shop.website));
+  need(
+    "service_radius_meters",
+    between(shop.service_radius_meters, MIN_SERVICE_RADIUS_M, MAX_SERVICE_RADIUS_M)
+  );
+  return errors;
+}
+
+/** Sorts what the server answered into errors per field and one general error. */
+export function readShopError(error: unknown): { fields: ShopErrors; general?: string } {
+  if (error === NO_CONNECTION || error === PAGE_IS_OLD || error === SOMETHING_WRONG) {
+    return { fields: {}, general: error };
+  }
+  if (error && typeof error === "object" && !("_form" in error)) {
+    const fields: ShopErrors = {};
+    for (const key of Object.keys(error) as (keyof ShopErrors)[]) {
+      if (PROBLEMS[key]) fields[key] = PROBLEMS[key];
+    }
+    if (Object.keys(fields).length > 0) return { fields };
+  }
+  const text =
+    error && typeof error === "object" && "_form" in error
+      ? String((error as { _form: string[] })._form[0])
+      : String(error);
+  if (/plan/i.test(text)) {
+    return {
+      fields: {},
+      general: "Your plan does not allow one more shop. Open Plan and payment to see other plans.",
+    };
+  }
+  if (/pending admin approval/i.test(text)) {
+    return { fields: {}, general: "We are still checking your account. You can do this after we approve it." };
+  }
+  if (/not authenticated/i.test(text)) {
+    return { fields: {}, general: "You are signed out. Please sign in again." };
+  }
+  return {
+    fields: {},
+    general: "We could not save your shop. Please try again. If it happens again, ask us for help.",
+  };
+}
+
+/**
+ * Moves to the first field with an error, and opens the closed section it is
+ * in. Put the returned ref around the fields. `place` is the question shown.
+ */
+export function useFirstError(errors: ShopErrors, place = "") {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (Object.keys(errors).length === 0) return;
+    const field = ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (!field) return;
+    field.closest("details")?.setAttribute("open", "");
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: "center" });
+  }, [errors, place]);
+  return ref;
+}
+
+// ─── Opening hours ─────────────────────────────────────────────────────────
+
+export type HoursPreset = "everyday" | "weekdays" | "custom";
 
 function presetHours(preset: Exclude<HoursPreset, "custom">): BusinessHoursInput {
   const open = { open: "09:00", close: preset === "everyday" ? "22:00" : "18:00", closed: false };
@@ -81,43 +204,314 @@ function detectPreset(hours: BusinessHoursInput): HoursPreset {
   return "custom";
 }
 
-function Step({ n, title, hint, children }: { n: number; title: string; hint?: string; children: React.ReactNode }) {
+function dayName(day: keyof BusinessHoursInput): string {
+  return day[0].toUpperCase() + day.slice(1);
+}
+
+/** "09:30" -> "9:30 AM", with a space that never breaks over two lines. */
+function clock(time: string): string {
+  const [hour, minute] = time.split(":");
+  const h = Number(hour);
+  return `${h % 12 || 12}${minute === "00" ? "" : `:${minute}`}\u00a0${h < 12 ? "AM" : "PM"}`;
+}
+
+/** Hours in words, with equal days together: "Monday to Friday, 9 AM to 6 PM". */
+export function hoursLines(hours: BusinessHoursInput): string[] {
+  const text = (d: keyof BusinessHoursInput) => {
+    const { open, close, closed } = hours[d];
+    if (closed) return "closed";
+    return open && close ? `${clock(open)} to ${clock(close)}` : "open";
+  };
+  const groups: { days: (keyof BusinessHoursInput)[]; text: string }[] = [];
+  for (const d of DAYS) {
+    const last = groups.at(-1);
+    if (last?.text === text(d)) last.days.push(d);
+    else groups.push({ days: [d], text: text(d) });
+  }
+  return groups.map(({ days, text: when }) => {
+    const first = dayName(days[0]);
+    const last = dayName(days[days.length - 1]);
+    const label =
+      days.length === 7
+        ? "Every day"
+        : days.length === 1
+          ? first
+          : `${first} ${days.length === 2 ? "and" : "to"} ${last}`;
+    return `${label}, ${when}`;
+  });
+}
+
+/** Three choices, and a day-by-day table for "Other times". */
+export function HoursChoice({
+  choice,
+  hours,
+  onChange,
+  error,
+}: {
+  /** null: nothing chosen yet. */
+  choice: HoursPreset | null;
+  hours: BusinessHoursInput;
+  onChange: (choice: HoursPreset, hours: BusinessHoursInput) => void;
+  /** Marks the fields to fix. The sentence itself is shown by the parent. */
+  error?: string;
+}) {
+  const noDay = DAYS.every((d) => hours[d].closed);
+
+  function setDay(day: keyof BusinessHoursInput, patch: Partial<BusinessHoursInput["monday"]>) {
+    onChange("custom", { ...hours, [day]: { ...hours[day], ...patch } });
+  }
+
   return (
-    <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 sm:p-5">
-      <div className="flex items-start gap-3">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-red-600 text-sm font-bold text-white">
-          {n}
-        </span>
-        <div>
-          <h3 className="font-semibold text-white">{title}</h3>
-          {hint && <p className="text-sm text-zinc-400">{hint}</p>}
+    <div className="space-y-3">
+      <BigChoice selected={choice === "everyday"} onSelect={() => onChange("everyday", presetHours("everyday"))}>
+        Every day, 9&nbsp;AM to 10&nbsp;PM
+      </BigChoice>
+      <BigChoice selected={choice === "weekdays"} onSelect={() => onChange("weekdays", presetHours("weekdays"))}>
+        Monday to Friday, 9&nbsp;AM to 6&nbsp;PM
+      </BigChoice>
+      <BigChoice selected={choice === "custom"} onSelect={() => onChange("custom", hours)}>
+        Other times
+      </BigChoice>
+
+      {choice === "custom" && (
+        <div className="space-y-3">
+          <div className="divide-y divide-zinc-600 rounded-xl border border-zinc-600">
+            {DAYS.map((d) => {
+              const h = hours[d];
+              const name = dayName(d);
+              return (
+                <div key={d} role="group" aria-label={name} className="space-y-3 p-4">
+                  <label className="flex min-h-12 cursor-pointer items-center gap-3 text-base text-white">
+                    <input
+                      type="checkbox"
+                      checked={!h.closed}
+                      aria-invalid={error && noDay ? true : undefined}
+                      onChange={(e) => setDay(d, { closed: !e.target.checked })}
+                      className="size-7 shrink-0 accent-red-600"
+                    />
+                    <span>
+                      <span className="font-semibold">{name}</span>: {h.closed ? "closed" : "open"}
+                    </span>
+                  </label>
+                  {!h.closed && (
+                    <div className="grid gap-3 min-[420px]:grid-cols-2">
+                      <label className="block space-y-1 text-base text-zinc-200">
+                        <span>Opens at</span>
+                        <Input
+                          type="time"
+                          value={h.open ?? ""}
+                          aria-invalid={error && !h.open ? true : undefined}
+                          onChange={(e) => setDay(d, { open: e.target.value })}
+                          className={INPUT}
+                        />
+                      </label>
+                      <label className="block space-y-1 text-base text-zinc-200">
+                        <span>Closes at</span>
+                        <Input
+                          type="time"
+                          value={h.close ?? ""}
+                          aria-invalid={error && !h.close ? true : undefined}
+                          onChange={(e) => setDay(d, { close: e.target.value })}
+                          className={INPUT}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <SecondaryButton
+            onClick={() =>
+              onChange(
+                "custom",
+                Object.fromEntries(DAYS.map((d) => [d, { ...hours.monday }])) as BusinessHoursInput
+              )
+            }
+          >
+            Use the Monday times for every day
+          </SecondaryButton>
         </div>
-      </div>
-      <div className="space-y-3 sm:pl-10">{children}</div>
-    </section>
+      )}
+    </div>
   );
 }
 
-function Chip({
-  selected,
-  onClick,
-  children,
+// ─── Fields most owners leave alone ────────────────────────────────────────
+
+/** Number box that keeps half-typed text such as "15." while typing. */
+function NumberInput({
+  value,
+  onValue,
+  onDone,
+  scale = 1,
+  ...field
+}: FieldInputProps & {
+  value: number;
+  /** NaN when the text is not a number. */
+  onValue: (value: number) => void;
+  /** Called when the owner leaves the box after typing a number. */
+  onDone?: () => void;
+  /** Stored units for each shown unit, such as 1000 meters for 1 km. */
+  scale?: number;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
+  const valid = Number.isFinite(value);
+  return (
+    <Input
+      {...field}
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      value={focused || !valid ? (typed ?? (valid ? String(value / scale) : "")) : String(value / scale)}
+      onChange={(e) => {
+        const text = e.target.value;
+        setTyped(text);
+        const number = text.trim() === "" ? NaN : Number(text.trim().replace(",", "."));
+        onValue(scale === 1 ? number : Math.round(number * scale));
+      }}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        if (!valid) return;
+        if (typed !== null) onDone?.();
+        setTyped(null);
+      }}
+      className={INPUT}
+    />
+  );
+}
+
+const REACH_OPTIONS = [
+  { meters: 1000, title: "Walking distance", hint: "1 km" },
+  { meters: 2000, title: "Neighborhood", hint: "2 km" },
+  { meters: 5000, title: "Whole city", hint: "5 km" },
+  { meters: 10000, title: "The region", hint: "10 km" },
+];
+
+export function DistanceChoice({
+  meters,
+  onChange,
+  error,
 }: {
-  selected: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
+  meters: number;
+  onChange: (meters: number) => void;
+  error?: string;
+}) {
+  const [other, setOther] = useState(!REACH_OPTIONS.some((o) => o.meters === meters));
+  const showOther = other || !!error;
+  return (
+    <fieldset className="space-y-3">
+      <legend className="mb-2 text-base font-semibold text-white">How far away can travelers see you?</legend>
+      <p className="text-base text-zinc-300">Travelers inside this distance can see your quests.</p>
+      {REACH_OPTIONS.map((o) => (
+        <BigChoice
+          key={o.meters}
+          selected={!showOther && meters === o.meters}
+          onSelect={() => {
+            setOther(false);
+            onChange(o.meters);
+          }}
+          help={o.hint}
+        >
+          {o.title}
+        </BigChoice>
+      ))}
+      <BigChoice selected={showOther} onSelect={() => setOther(true)}>
+        Another distance
+      </BigChoice>
+      {showOther && (
+        <Field label="Distance in km" error={error}>
+          {(field) => <NumberInput {...field} value={meters} onValue={onChange} scale={1000} />}
+        </Field>
+      )}
+    </fieldset>
+  );
+}
+
+type OptionalDetails = Pick<
+  ExtendedBusinessInput,
+  "description" | "contact_phone" | "contact_email" | "website"
+>;
+
+/** Description, phone, email and website. All can stay empty. */
+export function OptionalFields({
+  values,
+  onChange,
+  errors,
+}: {
+  values: OptionalDetails;
+  onChange: (patch: Partial<OptionalDetails>) => void;
+  errors: ShopErrors;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={selected}
-      className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-sm font-medium transition ${
-        selected ? "border-red-500 bg-red-600/15 text-white" : "border-zinc-700 text-zinc-300 hover:border-zinc-500"
-      }`}
-    >
+    <>
+      <p className="text-base text-zinc-300">You can leave these empty.</p>
+      <Field label="About your shop" help="For example: Famous for spicy noodles." error={errors.description}>
+        {(field) => (
+          <Textarea
+            {...field}
+            value={values.description ?? ""}
+            onChange={(e) => onChange({ description: e.target.value })}
+            rows={3}
+            maxLength={500}
+            className="min-h-24 border-zinc-500 bg-zinc-900 text-white"
+          />
+        )}
+      </Field>
+      <Field label="Phone" error={errors.contact_phone}>
+        {(field) => (
+          <Input
+            {...field}
+            type="tel"
+            autoComplete="tel"
+            value={values.contact_phone ?? ""}
+            onChange={(e) => onChange({ contact_phone: e.target.value })}
+            placeholder="0917 123 4567"
+            className={INPUT}
+          />
+        )}
+      </Field>
+      <Field label="Email" error={errors.contact_email}>
+        {(field) => (
+          <Input
+            {...field}
+            type="email"
+            autoComplete="email"
+            value={values.contact_email ?? ""}
+            onChange={(e) => onChange({ contact_email: e.target.value })}
+            className={INPUT}
+          />
+        )}
+      </Field>
+      <Field label="Website or Facebook page" error={errors.website}>
+        {(field) => (
+          <Input
+            {...field}
+            type="text"
+            inputMode="url"
+            autoCapitalize="none"
+            autoComplete="url"
+            value={values.website ?? ""}
+            onChange={(e) => onChange({ website: e.target.value })}
+            placeholder="facebook.com/myshop"
+            className={INPUT}
+          />
+        )}
+      </Field>
+    </>
+  );
+}
+
+// ─── Change shop details ───────────────────────────────────────────────────
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-4 rounded-xl border border-zinc-600 bg-zinc-950/40 p-4">
+      <h2 className="text-lg font-semibold text-white">{title}</h2>
       {children}
-    </button>
+    </section>
   );
 }
 
@@ -125,310 +519,312 @@ export function BusinessForm({
   businessId,
   initialForm,
   initialStatus,
+  notes,
+  needsReview,
   onSaved,
   onCancel,
-  isNew,
 }: {
-  businessId?: string;
+  businessId: string;
   initialForm: ExtendedBusinessInput;
   initialStatus: string;
-  onSaved: () => void;
+  /** What TravelTomo asked the owner to fix. */
+  notes?: string | null;
+  /** False for superadmins, whose shops are approved at once. */
+  needsReview: boolean;
+  /** Gets one sentence that says what happened. */
+  onSaved: (message: string) => void;
   onCancel: () => void;
-  isNew: boolean;
 }) {
+  const [start] = useState(initialForm);
   const [form, setForm] = useState<ExtendedBusinessInput>(initialForm);
-  const [pending, startTransition] = useTransition();
-  // The type is pre-filled from Google until the merchant picks one.
-  const [typeTouched, setTypeTouched] = useState(!isNew);
   const [hoursPreset, setHoursPreset] = useState<HoursPreset>(() => detectPreset(initialForm.hours));
-  const [customReach, setCustomReach] = useState(
-    !REACH_OPTIONS.some((o) => o.meters === initialForm.service_radius_meters)
-  );
-  const located = !!(form.google_place_id || form.address?.trim());
+  const [errors, setErrors] = useState<ShopErrors>({});
+  const [general, setGeneral] = useState<string | null>(null);
+  const [saving, setSaving] = useState<"send" | "keep" | null>(null);
+  const [mapOpen, setMapOpen] = useState(false);
+  // A new key opens the map again at the new place.
+  const [mapKey, setMapKey] = useState(0);
+  const [search, setSearch] = useState("");
+  const [picked, setPicked] = useState<{ name: string; address: string } | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const fieldsRef = useFirstError(errors);
 
-  function setHours(day: keyof BusinessHoursInput, patch: Partial<BusinessHoursInput["monday"]>) {
-    setForm((f) => ({ ...f, hours: { ...f.hours, [day]: { ...f.hours[day], ...patch } } }));
+  const unsent = initialStatus === "unsubmitted";
+  const placeError = errors.latitude ?? errors.longitude ?? errors.google_place_id;
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  function change(patch: Partial<ExtendedBusinessInput>) {
+    setForm((f) => ({ ...f, ...patch }));
+    setGeneral(null);
+    // Clear all of them: a shorter list would move the focus while typing.
+    setErrors({});
   }
 
-  function chooseHoursPreset(preset: HoursPreset) {
-    setHoursPreset(preset);
-    if (preset !== "custom") setForm((f) => ({ ...f, hours: presetHours(preset) }));
-  }
+  async function save(how: "send" | "keep") {
+    if (saving) return;
+    setGeneral(null);
 
-  function save(submitForReview: boolean) {
-    startTransition(async () => {
-      const result = await upsertBusiness(form, businessId, { submitForReview });
-      if ("error" in result) {
-        const err = result.error as Record<string, unknown>;
-        const msg =
-          "_form" in err
-            ? (err._form as string[])[0]
-            : (Object.values(err).flatMap((v) => v as string[])[0] ?? "Please check your answers and try again.");
-        toast.error(msg);
-        return;
-      }
-      toast.success(
-        isNew
-          ? submitForReview
-            ? "Business added and sent for verification. We'll let you know when it's approved."
-            : "Business added."
-          : "Changes saved."
-      );
-      onSaved();
-    });
-  }
+    const problems = checkShop(form);
+    // Hours saved before this check existed must not block other changes.
+    if (JSON.stringify(form.hours) === JSON.stringify(start.hours)) delete problems.hours;
+    setErrors(problems);
+    if (Object.keys(problems).length > 0) return;
 
-  async function submitExisting() {
-    if (!businessId) return;
-    const r = await submitBusinessForVerification(businessId);
-    if ("error" in r) {
-      toast.error(r.error as string);
+    // Saving takes an approved shop offline, so never do it for nothing.
+    const unchanged = JSON.stringify(form) === JSON.stringify(start);
+    if (unchanged && !unsent && initialStatus !== "rejected") {
+      setGeneral("You have not changed anything yet.");
       return;
     }
-    toast.success("Sent for verification.");
-    onSaved();
+
+    setSaving(how);
+    const result = await tryAction(() => upsertBusiness(toShop(form), businessId));
+    if ("error" in result) {
+      setSaving(null);
+      const { fields, general: message } = readShopError(result.error);
+      setErrors(fields);
+      setGeneral(message ?? null);
+      return;
+    }
+    if (unsent && how === "send") {
+      const sent = await tryAction(() => submitBusinessForVerification(businessId));
+      if ("error" in sent) {
+        setSaving(null);
+        setGeneral("Your changes are saved, but your shop is not sent yet. Please tap the red button again.");
+        return;
+      }
+    }
+    // The buttons stay off: the page closes this form when it has loaded again.
+    onSaved(savedMessage(initialStatus, how === "send", needsReview));
   }
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        save(isNew);
+        save("send");
       }}
-      className="space-y-4 pt-2"
+      className="mx-auto w-full max-w-2xl space-y-6"
     >
-      <Step
-        n={1}
-        title="Find your business"
-        hint="Search Google Maps — we'll fill in the address and map pin for you."
+      <h1
+        ref={headingRef}
+        tabIndex={-1}
+        className="text-2xl leading-tight font-bold break-words text-white outline-none sm:text-3xl"
       >
-        <BusinessLocationPicker
-          value={{
-            name: form.name,
-            address: form.address,
-            city: form.city,
-            latitude: form.latitude,
-            longitude: form.longitude,
-            google_place_id: form.google_place_id ?? null,
-          }}
-          onChange={(patch: Partial<BusinessLocationValue>) => setForm((prev) => ({ ...prev, ...patch }))}
-          onPick={(p) => {
-            if (!typeTouched) {
-              setForm((prev) => ({ ...prev, establishment_type: establishmentTypeFromCategory(p.category) }));
-            }
-          }}
-        />
-      </Step>
+        Change shop details
+      </h1>
 
-      <Step n={2} title="The basics">
-        <div className="space-y-2">
-          <Label className="text-zinc-300">Business name</Label>
-          <Input
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            required
-            placeholder="e.g. Mala Malatang"
-            className="h-11 border-zinc-700 bg-zinc-800 text-white"
+      {initialStatus === "rejected" && (
+        <Notice tone="warning" title="Please fix your shop details.">
+          {notes && <p className="whitespace-pre-line">{notes}</p>}
+        </Notice>
+      )}
+
+      <div ref={fieldsRef} className="space-y-6">
+        <Section title="Name and kind of shop">
+          <Field label="Name of your shop" error={errors.name}>
+            {(field) => (
+              <Input
+                {...field}
+                value={form.name}
+                onChange={(e) => change({ name: e.target.value })}
+                maxLength={100}
+                className={INPUT}
+              />
+            )}
+          </Field>
+          <Field label="What kind of shop is it?" error={errors.establishment_type}>
+            {(field) => (
+              <select
+                {...field}
+                value={form.establishment_type}
+                onChange={(e) => change({ establishment_type: e.target.value as EstablishmentType })}
+                className="min-h-12 w-full rounded-lg border border-zinc-500 bg-zinc-900 px-3 text-base text-white"
+              >
+                {ESTABLISHMENT_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {ESTABLISHMENT_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+        </Section>
+
+        <Section title="Where is your shop?">
+          <Field label="Street or landmark" error={errors.address}>
+            {(field) => (
+              <Input
+                {...field}
+                value={form.address}
+                onChange={(e) => change({ address: e.target.value })}
+                maxLength={200}
+                className={INPUT}
+              />
+            )}
+          </Field>
+          <Field label="City" error={errors.city}>
+            {(field) => (
+              <Input
+                {...field}
+                value={form.city}
+                onChange={(e) => change({ city: e.target.value })}
+                maxLength={100}
+                className={INPUT}
+              />
+            )}
+          </Field>
+          {mapOpen ? (
+            <BusinessLocationPicker
+              key={mapKey}
+              mode="pin"
+              latitude={form.latitude}
+              longitude={form.longitude}
+              placed
+              onPlace={change}
+              mapHelp="The red pin must be on your shop. To move it, tap your shop on the map."
+            />
+          ) : (
+            // The map stays closed so a stray tap cannot move the shop.
+            <SecondaryButton onClick={() => setMapOpen(true)}>
+              <MapPin className="size-6 shrink-0 text-red-400" aria-hidden />
+              See or move the red pin on the map
+            </SecondaryButton>
+          )}
+          <FieldError>{placeError}</FieldError>
+        </Section>
+
+        <Section title="When are you open?">
+          <FieldError>{errors.hours}</FieldError>
+          <HoursChoice
+            choice={hoursPreset}
+            hours={form.hours}
+            error={errors.hours}
+            onChange={(preset, hours) => {
+              setHoursPreset(preset);
+              change({ hours });
+            }}
           />
-        </div>
-        <div className="space-y-2">
-          <Label className="text-zinc-300">What kind of place is it?</Label>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-            {ESTABLISHMENT_TYPES.map((t) => {
-              const Icon = TYPE_ICONS[t];
-              return (
-                <Chip
-                  key={t}
-                  selected={form.establishment_type === t}
-                  onClick={() => {
-                    setTypeTouched(true);
-                    setForm({ ...form, establishment_type: t });
-                  }}
-                >
-                  <Icon className="h-4 w-4 shrink-0 text-red-400" /> {ESTABLISHMENT_LABELS[t]}
-                </Chip>
-              );
-            })}
-          </div>
-        </div>
-        <div className="space-y-2">
-          <Label className="text-zinc-300">
-            Short description <span className="text-zinc-500">(optional)</span>
-          </Label>
-          <Textarea
-            value={form.description ?? ""}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-            rows={2}
-            placeholder="What should travelers know? e.g. Famous for spicy hotpot, family-friendly."
-            className="border-zinc-700 bg-zinc-800 text-white"
+        </Section>
+
+        <MoreOptions>
+          <OptionalFields values={form} onChange={change} errors={errors} />
+          <DistanceChoice
+            meters={form.service_radius_meters}
+            onChange={(service_radius_meters) => change({ service_radius_meters })}
+            error={errors.service_radius_meters}
           />
-        </div>
-      </Step>
-
-      <Step n={3} title="When are you open?">
-        <div className="flex flex-wrap gap-2">
-          <Chip selected={hoursPreset === "everyday"} onClick={() => chooseHoursPreset("everyday")}>
-            Every day · 9 AM–10 PM
-          </Chip>
-          <Chip selected={hoursPreset === "weekdays"} onClick={() => chooseHoursPreset("weekdays")}>
-            Weekdays · 9 AM–6 PM
-          </Chip>
-          <Chip selected={hoursPreset === "custom"} onClick={() => chooseHoursPreset("custom")}>
-            Set my own hours
-          </Chip>
-        </div>
-        {hoursPreset === "custom" && (
-          <div className="space-y-2">
-            <div className="divide-y divide-zinc-800 rounded-lg border border-zinc-800">
-              {DAYS.map((d) => {
-                const h = form.hours[d];
-                return (
-                  <div key={d} className="flex flex-wrap items-center gap-3 p-3 text-sm">
-                    <span className="w-24 capitalize text-zinc-300">{d}</span>
-                    <label className="flex items-center gap-2 text-zinc-400">
-                      <input
-                        type="checkbox"
-                        checked={!h.closed}
-                        onChange={(e) => setHours(d, { closed: !e.target.checked })}
-                      />
-                      Open
-                    </label>
-                    {!h.closed && (
-                      <>
-                        <Input
-                          type="time"
-                          value={h.open ?? ""}
-                          onChange={(e) => setHours(d, { open: e.target.value })}
-                          className="w-36 border-zinc-700 bg-zinc-800 text-white"
-                          aria-label={`${d} opening time`}
-                        />
-                        <span className="text-zinc-500">to</span>
-                        <Input
-                          type="time"
-                          value={h.close ?? ""}
-                          onChange={(e) => setHours(d, { close: e.target.value })}
-                          className="w-36 border-zinc-700 bg-zinc-800 text-white"
-                          aria-label={`${d} closing time`}
-                        />
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() =>
-                setForm((f) => ({
-                  ...f,
-                  hours: Object.fromEntries(DAYS.map((d) => [d, { ...f.hours.monday }])) as BusinessHoursInput,
-                }))
-              }
-              className="gap-1.5 border-zinc-700 text-zinc-300"
-            >
-              <Copy className="h-4 w-4" /> Copy Monday to every day
-            </Button>
-          </div>
-        )}
-      </Step>
-
-      <Step n={4} title="How far away can travelers see you?" hint="Your quests show up for travelers within this distance.">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {REACH_OPTIONS.map((o) => (
-            <Chip
-              key={o.meters}
-              selected={!customReach && form.service_radius_meters === o.meters}
-              onClick={() => {
-                setCustomReach(false);
-                setForm({ ...form, service_radius_meters: o.meters });
+          <div className="space-y-3 border-t border-zinc-600 pt-4">
+            <h3 className="text-base font-semibold text-white">Find your shop on Google again</h3>
+            <p className="text-base text-zinc-300">This changes the address, the city and the red pin.</p>
+            <BusinessLocationPicker
+              mode="search"
+              text={search}
+              onTextChange={(text) => {
+                setSearch(text);
+                setPicked(null);
               }}
-            >
-              <span>
-                <span className="block">{o.title}</span>
-                <span className="block text-xs text-zinc-400">{o.hint}</span>
-              </span>
-            </Chip>
-          ))}
-        </div>
-        {customReach ? (
-          <div className="flex items-center gap-2">
-            <Input
-              type="number"
-              min={MIN_SERVICE_RADIUS_M}
-              max={MAX_SERVICE_RADIUS_M}
-              step={100}
-              value={form.service_radius_meters}
-              onChange={(e) => setForm({ ...form, service_radius_meters: parseInt(e.target.value || "0") })}
-              className="w-32 border-zinc-700 bg-zinc-800 text-white"
-              aria-label="Distance in meters"
+              chosen={picked}
+              onUnpick={() => setPicked(null)}
+              onPick={(place) => {
+                const address = (place.address ?? place.name).slice(0, 200);
+                setPicked({ name: place.name, address });
+                change({
+                  address,
+                  city: place.city ?? form.city,
+                  latitude: place.lat,
+                  longitude: place.lng,
+                  google_place_id: place.placeId,
+                });
+                setMapKey((k) => k + 1);
+              }}
+              notFoundHelp="Check the spelling, or type the address above."
+              biasLat={start.latitude}
+              biasLng={start.longitude}
             />
-            <span className="text-sm text-zinc-400">
-              meters ({MIN_SERVICE_RADIUS_M}–{MAX_SERVICE_RADIUS_M})
-            </span>
           </div>
-        ) : (
-          <button type="button" onClick={() => setCustomReach(true)} className="text-sm text-zinc-400 underline hover:text-white">
-            Enter an exact distance
-          </button>
+          <div className="space-y-3 border-t border-zinc-600 pt-4">
+            <h3 className="text-base font-semibold text-white">Map numbers</h3>
+            <p className="text-base text-zinc-300">Change these only if you know the exact numbers.</p>
+            <Field label="Latitude" error={errors.latitude}>
+              {(field) => (
+                <NumberInput
+                  {...field}
+                  value={form.latitude}
+                  onValue={(latitude) => change({ latitude, google_place_id: null })}
+                  onDone={() => setMapKey((k) => k + 1)}
+                />
+              )}
+            </Field>
+            <Field label="Longitude">
+              {(field) => (
+                <NumberInput
+                  {...field}
+                  value={form.longitude}
+                  onValue={(longitude) => change({ longitude, google_place_id: null })}
+                  onDone={() => setMapKey((k) => k + 1)}
+                />
+              )}
+            </Field>
+          </div>
+        </MoreOptions>
+      </div>
+
+      <div className="space-y-3">
+        {needsReview && initialStatus === "approved" && (
+          <Notice tone="warning">
+            <p className="font-semibold">
+              After you save, we must check your shop again. Travelers cannot see it until we approve it.
+            </p>
+          </Notice>
         )}
-      </Step>
-
-      <details className="rounded-xl border border-zinc-800 bg-zinc-950/40 p-4 sm:p-5" open={!isNew && !!(form.contact_email || form.contact_phone || form.website)}>
-        <summary className="cursor-pointer font-semibold text-white">
-          Contact details <span className="font-normal text-zinc-500">(optional)</span>
-        </summary>
-        <div className="mt-3 grid gap-3 sm:grid-cols-3">
-          <div className="space-y-2">
-            <Label className="text-zinc-300">Phone</Label>
-            <Input
-              value={form.contact_phone ?? ""}
-              onChange={(e) => setForm({ ...form, contact_phone: e.target.value })}
-              placeholder="0917 123 4567"
-              className="border-zinc-700 bg-zinc-800 text-white"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label className="text-zinc-300">Email</Label>
-            <Input
-              type="email"
-              value={form.contact_email ?? ""}
-              onChange={(e) => setForm({ ...form, contact_email: e.target.value })}
-              className="border-zinc-700 bg-zinc-800 text-white"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label className="text-zinc-300">Website or Facebook page</Label>
-            <Input
-              type="url"
-              placeholder="https://"
-              value={form.website ?? ""}
-              onChange={(e) => setForm({ ...form, website: e.target.value })}
-              className="border-zinc-700 bg-zinc-800 text-white"
-            />
-          </div>
-        </div>
-      </details>
-
-      <div className="flex flex-wrap items-center gap-3 pt-1">
-        <Button
+        <FieldError>{general}</FieldError>
+        <PrimaryButton
           type="submit"
-          disabled={pending || !located || form.name.trim().length < 2}
-          className="h-11 gap-2 bg-red-600 px-6 text-white hover:bg-red-700"
+          pending={saving === "send"}
+          disabled={saving !== null}
+          pendingLabel="Saving. Please wait…"
         >
-          <Check className="h-4 w-4" />
-          {pending ? "Saving…" : isNew ? "Add business & send for verification" : "Save changes"}
-        </Button>
-        {!isNew && (initialStatus === "unsubmitted" || initialStatus === "rejected") && (
-          <Button type="button" variant="outline" onClick={submitExisting} className="h-11 border-zinc-700 text-zinc-200">
-            Send for verification
-          </Button>
+          {unsent ? "Save and send my shop" : initialStatus === "rejected" ? "Save and send again" : "Save"}
+        </PrimaryButton>
+        {unsent && (
+          <SecondaryButton
+            onClick={() => save("keep")}
+            pending={saving === "keep"}
+            disabled={saving !== null}
+            pendingLabel="Saving. Please wait…"
+          >
+            Save, but do not send yet
+          </SecondaryButton>
         )}
-        <Button type="button" variant="ghost" onClick={onCancel} className="h-11 text-zinc-400 hover:text-white">
-          Cancel
-        </Button>
-        {isNew && !located && <span className="text-sm text-zinc-500">Find your business in step 1 first.</span>}
+        <SecondaryButton onClick={onCancel} disabled={saving !== null}>
+          Go back without saving
+        </SecondaryButton>
       </div>
     </form>
   );
+}
+
+/** Says truthfully what saving did, from the status rules in upsertBusiness. */
+function savedMessage(status: string, sent: boolean, needsReview: boolean): string {
+  const saved = "Your changes are saved.";
+  if (!needsReview) return saved;
+  switch (status) {
+    case "approved":
+    case "rejected":
+      return `${saved} We will check your shop again. You do not need to do anything now.`;
+    case "pending":
+      return `${saved} We are checking your shop. You do not need to do anything now.`;
+    case "suspended":
+      return `${saved} Your shop is still paused by TravelTomo.`;
+    default:
+      return sent
+        ? `${saved} We will check your shop. You do not need to do anything now.`
+        : `${saved} Your shop is not sent yet.`;
+  }
 }

@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { listActAsMerchants, startActAs } from "@/lib/actions/actAs";
+import { clearAllDrafts } from "@/components/dashboard/merchant-ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -100,6 +101,7 @@ export default function ActAsPage() {
               setError(res.error);
               return;
             }
+            clearAllDrafts();
             router.push("/admin/travel-challenges");
             router.refresh();
           })

@@ -36,7 +36,7 @@ export default function ManageTravelChallengesPage() {
 
   async function reload() {
     setIsLoading(true);
-    const data = (await listTravelChallenges()) as unknown as Row[];
+    const data = (await listTravelChallenges().catch(() => [])) as unknown as Row[];
     setRows(data.filter((r) => r.status === "pending_review"));
     setIsLoading(false);
   }
@@ -44,7 +44,7 @@ export default function ManageTravelChallengesPage() {
   useEffect(() => {
     let cancelled = false;
     setIsLoading(true);
-    listTravelChallenges().then((data) => {
+    listTravelChallenges().catch(() => []).then((data) => {
       if (cancelled) return;
       setRows((data as unknown as Row[]).filter((r) => r.status === "pending_review"));
       setIsLoading(false);

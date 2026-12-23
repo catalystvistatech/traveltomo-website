@@ -6,6 +6,7 @@ import {
   getTravelChallengeSummary,
 } from "@/lib/actions/status";
 import { countVisitsToApprove } from "@/lib/actions/redeemCode";
+import { MerchantHome } from "@/components/dashboard/merchant-home";
 import { RedeemCodeBox } from "@/components/dashboard/redeem-code-box";
 import {
   Card,
@@ -43,6 +44,9 @@ export default async function DashboardPage() {
     );
   }
 
+  if (user.role === "merchant") return <MerchantHome user={user} />;
+
+  // Only staff from here on.
   const isAdmin = user.role === "admin" || user.role === "superadmin";
 
   // Each action is resilient on its own (returns a default on failure)
@@ -54,11 +58,18 @@ export default async function DashboardPage() {
       isMerchant: false,
       businessVerified: false,
       businessVerificationStatus: null,
+      verificationNotes: null,
+      otherRejectedShop: null,
       hasLocation: false,
       hasHours: false,
       isOpenNow: false,
       hasActivePromotion: false,
       liveTravelChallenges: 0,
+      questCount: 0,
+      endedQuestId: null,
+      unfinishedQuestId: null,
+      stampCardCount: 0,
+      runningStampCards: 0,
       isRecommendable: false,
       blockers: [] as string[],
     })),
@@ -79,22 +90,9 @@ export default async function DashboardPage() {
           Welcome back, {user.display_name ?? "there"}
         </h1>
         <p className="text-zinc-400 mt-1">
-          {isAdmin
-            ? "Operations overview across the marketplace."
-            : "Everything you need to keep your business visible to travelers."}
+          Operations overview across the marketplace.
         </p>
       </div>
-
-      {user.role === "merchant" && user.merchant_request_status !== "approved" && (
-        <Card className="bg-yellow-600/10 border-yellow-600/40">
-          <CardContent className="py-4 text-sm text-yellow-200">
-            Your merchant account is <b>pending admin verification</b>.
-            Business profile creation, challenge creation, and promotions all
-            unlock once an admin approves your application. We&rsquo;ll let
-            you know via email and an in-app notification.
-          </CardContent>
-        </Card>
-      )}
 
       {/* The thing staff do most: hand over a reward to someone at the counter. */}
       {(status.isMerchant || isAdmin) && <RedeemCodeBox />}

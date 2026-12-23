@@ -81,7 +81,7 @@ export default function InboxPage() {
       <div className="flex items-start justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-2">
-            Inbox
+            <span className="for-staff">Inbox</span><span className="for-shop">Messages</span>
             {unreadCount > 0 && (
               <Badge className="bg-red-600 text-white text-xs">{unreadCount}</Badge>
             )}

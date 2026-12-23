@@ -34,7 +34,7 @@ export default function TemplateLibraryPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white">Template Library</h1>
+        <h1 className="text-2xl font-bold text-white"><span className="for-staff">Template Library</span><span className="for-shop">Quest ideas</span></h1>
         <p className="text-zinc-400 mt-1">
           Challenge ideas authored by TravelTomo admins. Open a Quest
           and click &ldquo;Clone from Template&rdquo; to pull one into your
@@ -44,7 +44,7 @@ export default function TemplateLibraryPage() {
       <div className="grid gap-3 md:grid-cols-2">
         {list.length === 0 && (
           <p className="text-zinc-500 text-sm">
-            No templates available yet ? your admins will publish some soon.
+            There are no ideas yet. TravelTomo will add some soon.
           </p>
         )}
         {list.map((t) => {

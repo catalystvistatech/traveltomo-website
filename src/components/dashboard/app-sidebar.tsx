@@ -27,15 +27,22 @@ import {
   Stamp,
   ScanLine,
   Globe,
+  House,
+  Menu,
 } from "lucide-react";
+import { toast } from "sonner";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { MoreOptions, clearAllDrafts, tryAction } from "@/components/dashboard/merchant-ui";
 import {
   Sidebar,
   SidebarContent,
   SidebarHeader,
   SidebarFooter,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { signOut } from "@/lib/actions/auth";
 import type { UserProfile } from "@/lib/actions/auth";
+import { cn } from "@/lib/utils";
 
 type NavItem = {
   title: string;
@@ -44,18 +51,159 @@ type NavItem = {
 };
 type NavGroup = { label: string; items: NavItem[] };
 
+/** Shop owners get a short menu in plain words. Staff keep the full one. */
 export function AppSidebar({ user }: { user: UserProfile }) {
-  const pathname = usePathname();
-  const router = useRouter();
-  const [query, setQuery] = useState("");
+  return user.role === "merchant" ? <MerchantSidebar user={user} /> : <StaffSidebar user={user} />;
+}
 
-  const isStaff = user.role === "admin" || user.role === "superadmin";
-  const roleLabel =
-    user.role === "superadmin"
-      ? "Superadmin"
-      : user.role === "admin"
-        ? "Admin"
-        : "Merchant";
+function isActive(pathname: string, href: string) {
+  return href === "/admin"
+    ? pathname === "/admin"
+    : pathname === href || pathname.startsWith(href + "/");
+}
+
+function useSignOut() {
+  const router = useRouter();
+  return async function handleSignOut() {
+    const failed = await tryAction(() => signOut());
+    if (failed) {
+      toast.error(failed.error);
+      return;
+    }
+    clearAllDrafts();
+    router.push("/admin/login");
+    router.refresh();
+  };
+}
+
+const MERCHANT_MENU: NavItem[] = [
+  { title: "Home", href: "/admin", icon: House },
+  { title: "Give stamps and prizes", href: "/admin/counter", icon: ScanLine },
+  { title: "Stamp cards", href: "/admin/stamp-cards", icon: Stamp },
+  { title: "Quests", href: "/admin/travel-challenges", icon: Trophy },
+  { title: "Check visits", href: "/admin/completions", icon: CheckCircle2 },
+  { title: "My shop", href: "/admin/business", icon: Store },
+];
+
+const MERCHANT_MORE: NavItem[] = [
+  { title: "Saved prizes", href: "/admin/rewards", icon: Gift },
+  { title: "Past visits", href: "/admin/claims", icon: History },
+  { title: "Quest ideas", href: "/admin/template-library", icon: FileStack },
+  { title: "Promotions", href: "/admin/promote", icon: Megaphone },
+  { title: "Plan and payment", href: "/admin/billing", icon: CreditCard },
+  { title: "Reports", href: "/admin/analytics", icon: BarChart3 },
+  { title: "Messages", href: "/admin/inbox", icon: Inbox },
+];
+
+const MERCHANT_ROW =
+  "flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-base transition-colors";
+
+function MerchantSidebar({ user }: { user: UserProfile }) {
+  const pathname = usePathname();
+  const { setOpenMobile } = useSidebar();
+  const handleSignOut = useSignOut();
+  const close = () => setOpenMobile(false);
+
+  const link = ({ title, href, icon: Icon }: NavItem) => {
+    const active = isActive(pathname, href);
+    return (
+      <Link
+        key={href}
+        href={href}
+        onClick={close}
+        aria-current={active ? "page" : undefined}
+        className={cn(
+          MERCHANT_ROW,
+          active ? "bg-red-600 font-semibold text-white" : "text-zinc-100 hover:bg-zinc-800"
+        )}
+      >
+        <Icon className="size-6 shrink-0" />
+        <span className="min-w-0 break-words">{title}</span>
+      </Link>
+    );
+  };
+
+  return (
+    <Sidebar className="border-zinc-800 bg-black">
+      <SidebarHeader className="border-b border-zinc-800/60 p-4">
+        <Link href="/admin" onClick={close} className="block w-fit">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/logo.svg" alt="TravelTomo" className="h-10 w-auto" />
+        </Link>
+      </SidebarHeader>
+
+      <SidebarContent className="p-3">
+        <nav aria-label="Menu" className="space-y-1">
+          {MERCHANT_MENU.map(link)}
+          <MoreOptions title="More" className="my-3">
+            <div className="-mx-3 space-y-1">{MERCHANT_MORE.map(link)}</div>
+          </MoreOptions>
+          <Link
+            href="/help"
+            onClick={close}
+            className={cn(MERCHANT_ROW, "text-zinc-100 hover:bg-zinc-800")}
+          >
+            <HelpCircle className="size-6 shrink-0" />
+            Help
+          </Link>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className={cn(MERCHANT_ROW, "text-zinc-100 hover:bg-zinc-800")}
+          >
+            <LogOut className="size-6 shrink-0" />
+            Sign out
+          </button>
+        </nav>
+        {/* Scrolls with the menu, so it never covers Sign out on a small phone. */}
+        <p className="px-3 pt-4 text-xs break-words text-zinc-300">Signed in as {user.email}</p>
+      </SidebarContent>
+    </Sidebar>
+  );
+}
+
+/**
+ * Home and Menu, in words, at the top of the phone screen. Wide screens always
+ * show the menu, so there it appears only if the menu was hidden (Ctrl+B).
+ */
+export function MerchantHeader() {
+  const { state, toggleSidebar } = useSidebar();
+  return (
+    <header
+      className={cn(
+        "flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950 px-4 py-2 print:hidden",
+        state === "expanded" && "md:hidden"
+      )}
+    >
+      <Link
+        href="/admin"
+        data-slot="button"
+        className={cn(buttonVariants({ variant: "ghost" }), "h-12 gap-2 px-3 text-base font-semibold text-white")}
+      >
+        <House className="size-6" aria-hidden />
+        Home
+      </Link>
+      <Button
+        variant="outline"
+        onClick={toggleSidebar}
+        className="h-12 gap-2 px-4 text-base font-semibold text-white dark:border-zinc-500"
+      >
+        <Menu className="size-6" aria-hidden />
+        Menu
+      </Button>
+    </header>
+  );
+}
+
+function StaffSidebar({ user }: { user: UserProfile }) {
+  const pathname = usePathname();
+  const { setOpenMobile } = useSidebar();
+  const handleSignOut = useSignOut();
+  const [query, setQuery] = useState("");
+  // On a phone the menu would otherwise stay open over the page just opened.
+  const close = () => setOpenMobile(false);
+
+  const roleLabel = user.role === "superadmin" ? "Superadmin" : "Admin";
   const portalLabel = `${roleLabel} Portal`;
 
   const groups: NavGroup[] = [
@@ -75,9 +223,6 @@ export function AppSidebar({ user }: { user: UserProfile }) {
         { title: "Claim History", href: "/admin/claims", icon: History },
         { title: "Promotions", href: "/admin/promote", icon: Megaphone },
         { title: "Rewards", href: "/admin/rewards", icon: Gift },
-        ...(!isStaff
-          ? [{ title: "Billing", href: "/admin/billing", icon: CreditCard }]
-          : []),
       ],
     },
     {
@@ -114,7 +259,7 @@ export function AppSidebar({ user }: { user: UserProfile }) {
     ],
   };
 
-  const allGroups = isStaff ? [...groups, adminGroup] : groups;
+  const allGroups = [...groups, adminGroup];
   const q = query.trim().toLowerCase();
   const filtered = allGroups
     .map((g) => ({
@@ -123,23 +268,11 @@ export function AppSidebar({ user }: { user: UserProfile }) {
     }))
     .filter((g) => g.items.length > 0);
 
-  async function handleSignOut() {
-    await signOut();
-    router.push("/admin/login");
-    router.refresh();
-  }
-
-  function isActive(href: string) {
-    return href === "/admin"
-      ? pathname === "/admin"
-      : pathname === href || pathname.startsWith(href + "/");
-  }
-
   return (
     <Sidebar className="border-zinc-800 bg-black">
       <SidebarHeader className="gap-3 border-b border-zinc-800/60 p-4">
         <div className="flex items-center justify-between gap-2">
-          <Link href="/admin" className="block">
+          <Link href="/admin" onClick={close} className="block">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo.svg" alt="TravelTomo" className="h-10 w-auto" />
             <p className="mt-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
@@ -149,6 +282,7 @@ export function AppSidebar({ user }: { user: UserProfile }) {
           <Link
             href="/admin/travel-challenges/new"
             title="Make a quest"
+            onClick={close}
             className="shrink-0 text-red-400 hover:text-red-300"
           >
             <Gift className="h-6 w-6" />
@@ -157,6 +291,7 @@ export function AppSidebar({ user }: { user: UserProfile }) {
 
         <Link
           href="/admin/travel-challenges/new"
+          onClick={close}
           className="block rounded-lg border border-dashed border-red-500/40 bg-red-500/5 px-3 py-1.5 text-center text-[11px] leading-tight text-red-300 hover:bg-red-500/10"
         >
           + Make a quest in 3 steps
@@ -181,12 +316,13 @@ export function AppSidebar({ user }: { user: UserProfile }) {
             </p>
             <nav className="space-y-1">
               {group.items.map((item) => {
-                const active = isActive(item.href);
+                const active = isActive(pathname, item.href);
                 const Icon = item.icon;
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
+                    onClick={close}
                     className={`flex items-center gap-3 rounded-full px-3 py-2 text-sm transition-colors ${
                       active
                         ? "bg-red-600 font-medium text-white shadow-sm shadow-red-900/40"

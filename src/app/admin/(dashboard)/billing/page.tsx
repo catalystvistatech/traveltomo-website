@@ -15,7 +15,7 @@ export default async function BillingPage({
   if (user && (user.role === "admin" || user.role === "superadmin")) {
     return (
       <div className="max-w-2xl space-y-3">
-        <h1 className="text-2xl font-bold text-white">Billing &amp; Plan</h1>
+        <h1 className="text-2xl font-bold text-white"><span className="for-staff">Billing &amp; Plan</span><span className="for-shop">Plan and payment</span></h1>
         <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-6 text-sm text-zinc-400">
           Plans apply to merchant accounts. Your{" "}
           <span className="capitalize text-zinc-200">{user.role}</span> account

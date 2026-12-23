@@ -5,5 +5,12 @@ import { PageSkeleton } from "@/components/dashboard/page-skeleton";
  * is fetching its data (analytics, rewards, dashboard home, etc.)
  */
 export default function DashboardLoading() {
-  return <PageSkeleton variant="list" />;
+  return (
+    <>
+      <p role="status" className="merchant-only pb-4 text-lg text-zinc-300">
+        Loading. Please wait…
+      </p>
+      <PageSkeleton variant="list" />
+    </>
+  );
 }
